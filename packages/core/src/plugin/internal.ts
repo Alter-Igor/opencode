@@ -89,6 +89,8 @@ import { ShellTool } from "../tool/plugin/shell.js"
 import { SkillTool } from "../tool/plugin/skill.js"
 import { SubagentTool } from "../tool/plugin/subagent.js"
 import { SendMessageTool } from "../tool/send_message.js"
+import { CoworkTool } from "../tool/plugin/cowork.js"
+import { Cowork } from "../cowork.js"
 import { TodoTool } from "../tool/plugin/todo.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
@@ -164,6 +166,7 @@ const services = [
   Session.Service,
   SessionCompaction.Service,
   SessionInstructions.Service,
+  Cowork.Service,
   SubagentJob.Service,
   SharedCache.Service,
   Shell.Service,
@@ -181,8 +184,7 @@ const services = [
 
 export type Requirements = Context.Service.Identifier<(typeof services)[number]>
 
-export const requirements = LayerNode.group([
-  Agent.node,
+export const requirements = LayerNode.group([  Agent.node,
   Artifact.node,
   AppProcess.node,
   Provider.node,
@@ -222,6 +224,7 @@ export const requirements = LayerNode.group([
   Session.node,
   SessionCompaction.node,
   SessionInstructions.node,
+  Cowork.node,
   SubagentJob.node,
   SharedCache.node,
   Shell.node,
@@ -280,6 +283,7 @@ const pre = [
   SkillTool.Plugin,
   SubagentTool.Plugin,
   SendMessageTool.Plugin,
+  CoworkTool.Plugin,
   TodoTool.Plugin,
   WebFetchTool.Plugin,
   WebSearchTool.Plugin,
