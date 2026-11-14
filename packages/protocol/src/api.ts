@@ -11,6 +11,7 @@ import { makeSessionGroup } from "./groups/session.js"
 import { makePermissionGroup } from "./groups/permission.js"
 import { FileSystemGroup } from "./groups/fs.js"
 import { makeFormGroup } from "./groups/form.js"
+import { makeCoworkGroup } from "./groups/cowork.js"
 import { CommandGroup } from "./groups/command.js"
 import { SkillGroup } from "./groups/skill.js"
 import { RpcGroup } from "./groups/rpc.js"
@@ -85,6 +86,10 @@ type MixedMiddlewareGroups<
   SessionLocationService,
 > = ReturnType<typeof makePermissionGroup<LocationId, LocationService, SessionLocationId, SessionLocationService>>
 
+type CoworkGroups<LocationId extends HttpApiMiddleware.AnyId, LocationService> = ReturnType<
+  typeof makeCoworkGroup<LocationId, LocationService>
+>
+
 type ApiGroups<
   LocationId extends HttpApiMiddleware.AnyId,
   LocationService,
@@ -110,6 +115,7 @@ type ApiGroups<
   | FormGroups<LocationId, LocationService>
   | SessionGroups<SessionLocationId, SessionLocationService, FormLocationId, FormLocationService>
   | MixedMiddlewareGroups<LocationId, LocationService, SessionLocationId, SessionLocationService>
+  | CoworkGroups<LocationId, LocationService>
   | Event
 
 type EventGroupFor<Definitions extends ReadonlyArray<Definition>> = ReturnType<typeof makeEventGroup<Definitions>>
@@ -180,6 +186,7 @@ const makeApiFromGroup = <
     .add(CredentialGroup)
     .add(ProjectGroup)
     .add(makeFormGroup(locationMiddleware))
+    .add(makeCoworkGroup(locationMiddleware))
     .add(makePermissionGroup(locationMiddleware, sessionLocationMiddleware))
     .add(FileSystemGroup.middleware(locationMiddleware))
     .add(CommandGroup.middleware(locationMiddleware))
