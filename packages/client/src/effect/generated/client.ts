@@ -187,6 +187,8 @@ import type {
   ServerCoworkClaimOutput,
   ServerCoworkReleaseInput,
   ServerCoworkReleaseOutput,
+  ServerCoworkClashesInput,
+  ServerCoworkClashesOutput,
   ServerCoworkCoordinateInput,
   ServerCoworkCoordinateOutput,
   PermissionRequestListInput,
@@ -1299,6 +1301,14 @@ const EndpointServerCoworkRelease = (raw: RawClient["server.cowork"]) => (input:
     }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointServerCoworkClashes = (raw: RawClient["server.cowork"]) => (input: ServerCoworkClashesInput) =>
+  preserveEffect<ServerCoworkClashesOutput>()(
+    raw["cowork.clashes"]({
+      query: { location: input["location"] },
+      payload: { sessionID: input["sessionID"], directory: input["directory"], filePath: input["filePath"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointServerCoworkCoordinate = (raw: RawClient["server.cowork"]) => (input: ServerCoworkCoordinateInput) =>
   preserveEffect<ServerCoworkCoordinateOutput>()(
     raw["cowork.coordinate"]({
@@ -1311,6 +1321,7 @@ const adaptGroupServerCowork = (raw: RawClient["server.cowork"]) => ({
   peers: EndpointServerCoworkPeers(raw),
   claim: EndpointServerCoworkClaim(raw),
   release: EndpointServerCoworkRelease(raw),
+  clashes: EndpointServerCoworkClashes(raw),
   coordinate: EndpointServerCoworkCoordinate(raw),
 })
 
