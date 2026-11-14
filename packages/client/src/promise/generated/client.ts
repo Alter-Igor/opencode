@@ -175,6 +175,14 @@ import type {
   ProjectUpdateOutput,
   FormListInput,
   FormListOutput,
+  ServerCoworkPeersInput,
+  ServerCoworkPeersOutput,
+  ServerCoworkClaimInput,
+  ServerCoworkClaimOutput,
+  ServerCoworkReleaseInput,
+  ServerCoworkReleaseOutput,
+  ServerCoworkCoordinateInput,
+  ServerCoworkCoordinateOutput,
   PermissionRequestListInput,
   PermissionRequestListOutput,
   PermissionSavedListInput,
@@ -2082,6 +2090,59 @@ export function make(options: ClientOptions) {
             method: "GET",
             path: `/api/form`,
             query: { location: input?.["location"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404],
+            empty: false,
+          },
+          requestOptions,
+        ),
+    },
+    "server.cowork": {
+      peers: (input?: ServerCoworkPeersInput, requestOptions?: RequestOptions) =>
+        request<ServerCoworkPeersOutput>(
+          {
+            method: "GET",
+            path: `/api/cowork/peers`,
+            query: { location: input?.["location"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      claim: (input: ServerCoworkClaimInput, requestOptions?: RequestOptions) =>
+        request<ServerCoworkClaimOutput>(
+          {
+            method: "POST",
+            path: `/api/cowork/claim`,
+            query: { location: input["location"] },
+            body: { sessionID: input["sessionID"], directory: input["directory"], filePath: input["filePath"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      release: (input: ServerCoworkReleaseInput, requestOptions?: RequestOptions) =>
+        request<ServerCoworkReleaseOutput>(
+          {
+            method: "POST",
+            path: `/api/cowork/release`,
+            query: { location: input["location"] },
+            body: { sessionID: input["sessionID"], directory: input["directory"], filePath: input["filePath"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      coordinate: (input: ServerCoworkCoordinateInput, requestOptions?: RequestOptions) =>
+        request<ServerCoworkCoordinateOutput>(
+          {
+            method: "POST",
+            path: `/api/cowork/coordinate`,
+            query: { location: input["location"] },
+            body: { sessionID: input["sessionID"], to: input["to"], kind: input["kind"], note: input["note"] },
             successStatus: 200,
             declaredStatuses: [400, 401, 404],
             empty: false,
