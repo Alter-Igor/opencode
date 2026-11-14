@@ -181,6 +181,8 @@ import type {
   ServerCoworkClaimOutput,
   ServerCoworkReleaseInput,
   ServerCoworkReleaseOutput,
+  ServerCoworkClashesInput,
+  ServerCoworkClashesOutput,
   ServerCoworkCoordinateInput,
   ServerCoworkCoordinateOutput,
   PermissionRequestListInput,
@@ -2128,6 +2130,19 @@ export function make(options: ClientOptions) {
           {
             method: "POST",
             path: `/api/cowork/release`,
+            query: { location: input["location"] },
+            body: { sessionID: input["sessionID"], directory: input["directory"], filePath: input["filePath"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      clashes: (input: ServerCoworkClashesInput, requestOptions?: RequestOptions) =>
+        request<ServerCoworkClashesOutput>(
+          {
+            method: "POST",
+            path: `/api/cowork/clashes`,
             query: { location: input["location"] },
             body: { sessionID: input["sessionID"], directory: input["directory"], filePath: input["filePath"] },
             successStatus: 200,

@@ -89,6 +89,31 @@ export const makeCoworkGroup = <LocationId extends HttpApiMiddleware.AnyId, Loca
         ),
     )
     .add(
+      HttpApiEndpoint.post("cowork.clashes", "/api/cowork/clashes", {
+        query: LocationQuery,
+        payload: FileInput,
+        success: Location.response(
+          Schema.Struct({
+            clashes: Schema.Array(
+              Schema.Struct({
+                file: Schema.String,
+                otherSessions: Schema.Array(SessionID),
+              }),
+            ),
+          }),
+        ),
+      })
+        .annotateMerge(locationQueryOpenApi)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "cowork.clashes",
+            summary: "Check same-file clashes",
+            description:
+              "Report other sessions that touched or claimed the same file inside the conflict window, without taking a claim.",
+          }),
+        ),
+    )
+    .add(
       HttpApiEndpoint.post("cowork.coordinate", "/api/cowork/coordinate", {
         query: LocationQuery,
         payload: Schema.Struct({

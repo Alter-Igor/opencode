@@ -76,6 +76,22 @@ export const CoworkHandler = HttpApiBuilder.group(Api, "server.cowork", (handler
         }),
       )
       .handle(
+        "cowork.clashes",
+        Effect.fn(function* (ctx) {
+          const location = yield* Location.Service
+          return yield* response(
+            Effect.gen(function* () {
+              const clashes = yield* cowork.clashes({
+                sessionID: ctx.payload.sessionID,
+                directory: ctx.payload.directory || location.directory,
+                filePath: ctx.payload.filePath,
+              })
+              return { clashes: clashes.map((c) => ({ file: c.file, otherSessions: [...c.otherSessions] })) }
+            }),
+          )
+        }),
+      )
+      .handle(
         "cowork.coordinate",
         Effect.fn(function* (ctx) {
           return yield* response(

@@ -4277,6 +4277,18 @@ export type ServerCoworkReleaseInput = {
 
 export type ServerCoworkReleaseOutput = { location: LocationPublicRef; data: { ok: boolean } }
 
+export type ServerCoworkClashesInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: string
+  readonly directory?: string | undefined
+  readonly filePath: string
+}
+
+export type ServerCoworkClashesOutput = {
+  location: LocationPublicRef
+  data: { clashes: Array<{ file: string; otherSessions: Array<SessionID> }> }
+}
+
 export type ServerCoworkCoordinateInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly sessionID: string

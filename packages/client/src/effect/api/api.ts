@@ -1939,6 +1939,22 @@ export type ServerCoworkReleaseOperation<E = never> = (
   input: ServerCoworkReleaseInput,
 ) => Effect.Effect<ServerCoworkReleaseOutput, E>
 
+export type ServerCoworkClashesInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: Session.ID
+  readonly directory?: string | undefined
+  readonly filePath: string
+}
+export type ServerCoworkClashesOutput = {
+  readonly location: Location.PublicRef
+  readonly data: {
+    readonly clashes: ReadonlyArray<{ readonly file: string; readonly otherSessions: ReadonlyArray<Session.ID> }>
+  }
+}
+export type ServerCoworkClashesOperation<E = never> = (
+  input: ServerCoworkClashesInput,
+) => Effect.Effect<ServerCoworkClashesOutput, E>
+
 export type ServerCoworkCoordinateInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly sessionID: Session.ID
@@ -1958,6 +1974,7 @@ export interface ServerCoworkApi<E = never> {
   readonly peers: ServerCoworkPeersOperation<E>
   readonly claim: ServerCoworkClaimOperation<E>
   readonly release: ServerCoworkReleaseOperation<E>
+  readonly clashes: ServerCoworkClashesOperation<E>
   readonly coordinate: ServerCoworkCoordinateOperation<E>
 }
 
