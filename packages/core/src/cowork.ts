@@ -256,14 +256,25 @@ const layer = Layer.effect(
       const me = yield* sessions.get(input.sessionID)
       const directory = input.directory ?? me.location.directory
       const repo = repoKey(directory)
+      const now = Date.now()
+      const registry = prune(yield* load, now)
+      const myTouches = new Set(Object.keys(registry.touches[input.sessionID] ?? {}))
       const listed = yield* sessions.list({ limit: 1000 })
       return listed.data
-        .filter(
-          (candidate) =>
-            candidate.id !== me.id &&
-            candidate.location.directory &&
-            repoKey(candidate.location.directory) === repo,
-        )
+        .filter((candidate) => {
+          if (candidate.id === me.id) return false
+          if (!candidate.location.directory) return false
+          // same start folder: the classic co-work group
+          if (repoKey(candidate.location.directory) === repo) return true
+          // round-23: shared touched files — the actual work overlap, not just
+          // the starting folder. Both sessions touched the same file in-window.
+          const theirTouches = registry.touches[candidate.id]
+          if (!theirTouches) return false
+          for (const file of Object.keys(theirTouches)) {
+            if (myTouches.has(file)) return true
+          }
+          return false
+        })
         .map((candidate) => ({
           sessionID: candidate.id,
           title: candidate.title,
