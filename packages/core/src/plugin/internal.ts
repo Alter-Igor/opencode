@@ -122,6 +122,8 @@ import { WellKnownPlugin } from "../wellknown/plugin.js"
 import { AlterspectiveRagStandardsPlugin } from "./alterspective-rag-standards.js"
 import { OpencodealtDocsPlugin } from "./opencodealt-docs.js"
 import { SmallModelDelegationPlugin } from "./small-model-delegation.js"
+import { HandoverCompactionPlugin } from "./handover-compaction.js"
+import { SynapseConsultGuardPlugin } from "./synapse-consult-guard.js"
 import { SynapseAuthPlugin } from "./synapse.js"
 import { fromLegacyV1Plugin } from "./v1-adapter.js"
 
@@ -315,11 +317,18 @@ const post = [
   fromLegacyV1Plugin("opencode.fork.opencodealt-docs", OpencodealtDocsPlugin),
   fromLegacyV1Plugin("opencode.fork.small-model-delegation", SmallModelDelegationPlugin),
   fromLegacyV1Plugin("opencode.fork.rag-standards", AlterspectiveRagStandardsPlugin),
+  HandoverCompactionPlugin.Plugin,
+  SynapseConsultGuardPlugin.Plugin,
 ] as const satisfies readonly InternalPlugin[]
 
 // Repository config must not switch off policy enforcement or the Console connection that delivers
-// organization statements, so plugin remove operations skip these IDs.
-export const guarded: ReadonlySet<string> = new Set([OpencodePlugin.id, ConfigPolicyPlugin.Plugin.id])
+// organization statements, so plugin remove operations skip these IDs. The consult guard is
+// guarded for the same reason: removing it would leave the synapse_consult tool auto-approvable.
+export const guarded: ReadonlySet<string> = new Set([
+  OpencodePlugin.id,
+  ConfigPolicyPlugin.Plugin.id,
+  SynapseConsultGuardPlugin.Plugin.id,
+])
 
 export const list = Effect.fn("PluginInternal.list")(function* () {
   // Capture only services; activation supplies the child Scope and batching context.

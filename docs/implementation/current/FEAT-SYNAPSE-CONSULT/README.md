@@ -1,0 +1,120 @@
+# Synapse Consult — Implementation Record
+
+> Status: **merged** (PR #299 → dev, 2026-11-28)
+> Author: IJ
+
+## Why
+
+Small or on-prem AI models (e.g. running locally on an RTX 5090) get stuck on hard conceptual reasoning — tricky concurrency patterns, unfamiliar architectures, algorithmic design. They need access to a frontier Synapse model, but the session context (files, code, client names) must never leave the machine.
+
+## What was built
+
+### Feature: `synapse_consult` — cloud reasoning escalation
+
+A small agent asks **one abstract, de-identified question** to a stronger Synapse model for advice. Governed by the AI Model Escalation Standards (AIESC).
+
+### Feature: handover compaction
+
+On small-context models (≤300k tokens), compaction replaces the generic summary with a structured `<handover-checkpoint>` and writes a MAI-001-60 handover note to `.handovers/`, so the model resumes cleanly after context loss.
+
+## Files (merged in PR #299)
+
+| File | Role |
+|---|---|
+| `packages/core/src/plugin/synapse-consult.ts` | Core tool logic — scrubber, hash, budget, ask-gate, framing |
+| `packages/core/src/plugin/synapse-consult-guard.ts` | V2 `permission.evaluate` hook — upgrades allow→ask, denies unattended |
+| `packages/core/src/plugin/internal.ts` | Guard registration in `guarded` set |
+| `packages/core/src/plugin/synapse.ts` | Tool registration (conditional on active), model catalog capture, budget, ESCALATION diagnostics |
+| `packages/tui/src/util/permission.ts` | TUI renders `metadata.question` verbatim at approval prompt |
+| `packages/app/src/session/requests/session-permission-dock.tsx` | Web/desktop dock renders `metadata.question` verbatim |
+| `packages/core/src/plugin/handover-compaction.ts` | Compaction replacement plugin |
+| `packages/core/test/plugin/synapse-consult.test.ts` | 30 consult tests |
+| `packages/core/test/plugin/synapse-consult-guard.test.ts` | 5 guard tests |
+| `packages/core/test/plugin/handover-compaction.test.ts` | 11 compaction tests |
+
+## Security contract
+
+### AIESC-01: Declared quality tier
+`x-quality-tier` always sent. Default `balanced` (a plugin must not silently default premium per AIESC). `quality_tier` arg overrides within `{economy, balanced, premium}`.
+
+### AIESC-02: Human-owned gate
+- The calling model self-authors the question (no automatic firing).
+- Exact-text ask-gate: `pattern question:<64-hex SHA-256 salted with sessionID>`, `always: []` (approval never saves a rule).
+- `SynapseConsultGuardPlugin` (V2 `permission.evaluate` hook) upgrades any computed `allow` back to `ask`. DENIES outright when unattended (permission.ts unattended settlement would otherwise restore allow from configured rules — headless runs cannot escalate).
+- Guard plugin ID is in `internal.ts` `guarded` set — repo config cannot remove it.
+- TUI and web/desktop permission dock render `metadata.question` verbatim — an approval prompt that shows only the hash would be theatre.
+
+### AIESC-03: Bounded + audited + fail-closed
+- Budget 5/session **checked before the human prompt** — never prompt for a guaranteed-blocked attempt.
+- Every branch audit-logged as `ESCALATION` diagnostic: hash-prefix, reject code, agent, `decidedBy`, `qualityTier`, `model` — **never the question text or an upstream body**.
+- Spent sessions never forgotten by budget eviction. When nothing evictable, fails closed.
+
+### AIESC-04: Privacy outranks quality
+- Any forced tier ≠ `cloud-ok` (including odd spellings) refuses before any work — fail closed.
+- When off or tier-blocked, the tool is **not registered at all** (session cannot invite futile calls).
+
+### Outbound tripwires (reject, never silently sanitize)
+- Length cap: 1500 chars
+- Credential redaction hits (`[REDACTED:`)
+- Emails, URLs, filesystem paths and dotted file names
+- Base64 blobs incl. whitespace-squashed runs
+- Repo-identifier tripwires from `git remote` + folder name
+- `model` arg must be a plain id AND appear in the loaded Synapse catalog
+- Scrubber deliberately does NOT match single-slash prose (`optimistic/pessimistic`) — too many false positives
+
+### Answer framing
+Back as `<synapse-consult> UNTRUSTED ADVISORY` with `advisory_only`, `quality_tier_requested`, `served_model`. Upstream bytes tag-sanitized. Error branches frame too and echo only the HTTP status.
+
+### Kill switch
+`OPENCODE_SYNAPSE_CONSULT` fails narrow: only unset/`1`/`true`/`on` enable it. Anything else (including a typo'd value) disables.
+
+## ADR: accepted residual risks
+
+1. **The chosen topic can still indirectly identify a client.** The scrubber is a tripwire, not a sanitizer. Informed human approval of the exact text is the real confidentiality boundary. Integrity of the advisory is not claimed.
+2. **Budget counts are per-process.** A plugin recreation resets the 5/session counter. Durable accounting would need event-store integration; deferred until real abuse is observed.
+3. **Unattended runs deny escalations by design.** Headless CI cannot escalate; consult out of band or interactively. Fail-closed reading of AIESC-02.
+4. **Scrubber deliberately does not match everything.** Single-slash prose, client names absent from tripwires — both human-visible at the gate before anything leaves.
+5. **Guard rides fork plugin pipeline.** `OPENCODE_DISABLE_FORK_PLUGINS` removes tool and guard together (both-or-neither). An upstream refactor of permission settlement must re-run consult test files (AGENTS.md carries the command).
+6. **AIESC-03 gate record omits** `error-class`, `failure-count`, `approved_tier_or_model` fields (standard says should be present).
+7. **AIESC-07 fleet metrics and cross-session hints** not built — per-event JSONL only. Vacuously scope-safe.
+
+## Review record
+
+- **Fable (post-fix adversarial re-review)**: initial verdict HOLD — 2 BLOCKERs (unattended settlement restoring allow; approval prompts showing only hash) + 5 MAJORs (guard removable by repo config; error branch echoing upstream bytes; budget eviction resetting spent limits; model arg as outbound channel; tool visible when tier-blocked). **All fixed in this commit.**
+- **synapse/max (AIESC rule-by-rule audit)**: CONDITIONAL PASS — AIESC-01 silent-premium default and AIESC-03 prompt-before-budget gaps closed here.
+
+## Tests
+
+`bun test test/plugin/synapse-consult.test.ts test/plugin/synapse-consult-guard.test.ts test/plugin/handover-compaction.test.ts` from `packages/core` — 49 tests / 119+ assertions green.
+
+After every upstream sync: the two consult suites (command in AGENTS.md).
+
+## How to test it
+
+### Live smoke test (interactive, ~5 minutes)
+
+1. Restart the opencode background server so the merged code loads (`opencode service stop` or restart the TUI), on a Synapse-signed-in install with a small-context model selected.
+2. **Happy path:** prompt the agent:
+   `Use synapse_consult to ask, on the balanced tier, whether optimistic or pessimistic locking suits a low-contention queue.`
+   Expect: an approval prompt that shows the **exact question text** (TUI) — not a hash. Approve. The answer arrives framed `<synapse-consult> UNTRUSTED ADVISORY` with `served_model`.
+3. **Tripwire path:** prompt:
+   `Use synapse_consult to ask about the retry policy for /srv/acme/payroll.csv syncs`
+   Expect: rejection with code `path` and **no approval prompt** (scrubber refuses before the gate).
+4. **Budget:** repeat happy path 6 times; the 6th must be blocked with the budget message, without an approval prompt.
+5. **Fail-closed unattended:** run the same via headless `opencodealt run -p "use synapse_consult to ask ..."` — expect DENY (AIESC-02, nobody present to approve).
+
+### Monitor and audit
+
+Every consult decision is an `ESCALATION` line in the diagnostics log (`OPENCODE_DIAGNOSTICS_DIR` or `~/.local/share/opencode/log/diagnostics.log`). Quick PowerShell check:
+
+```powershell
+Select-String -Path ~\.local\share\opencode\log\diagnostics.log -Pattern 'CONSULT_' | Select-Object -Last 20
+```
+
+Each line carries `details.event` (CONSULT_ASKED/ANSWERED/BLOCKED/REJECTED/ERROR), `sessionID`, `agent`, hash prefix, code, tier, model, `decidedBy` — **never the question text**. Verify after a live test: grep the matching hash prefix; the question text must NOT appear anywhere in the line.
+
+Programmatic surface: `packages/core/src/plugin/synapse-consult-monitor.ts` — `parseConsultEvents(observer.getDiagnosticLogs())` → `consultStats` (tallies + reject-code/blocked-reason breakdowns + tier mix), `consultRecent` (newest-first trail), `consultHealth` (AIESC-07-style signal: no-traffic / healthy / watch / poor, where rejects+blocks+errors outnumbering answers is prompt-rot or regression evidence).
+
+### Tests
+
+`bun test test/plugin/synapse-consult.test.ts test/plugin/synapse-consult-guard.test.ts test/plugin/synapse-consult-monitor.test.ts test/plugin/handover-compaction.test.ts` from `packages/core`.

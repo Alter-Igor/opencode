@@ -61,6 +61,16 @@ export function SessionPermissionDock(props: {
         </div>
       </Show>
 
+      <Show when={props.request.action === "synapse_consult" && typeof (props.request.metadata as Record<string, unknown> | undefined)?.question === "string"}>
+        <div data-slot="permission-row">
+          <span data-slot="permission-spacer" aria-hidden="true" />
+          <div data-slot="permission-hint" class="whitespace-pre-wrap break-words">
+            Question that will be sent to the Synapse cloud (nothing else from this session leaves):{" "}
+            {String((props.request.metadata as Record<string, unknown>).question)}
+          </div>
+        </div>
+      </Show>
+
       <Show when={props.request.resources.length > 0}>
         <div data-slot="permission-row">
           <span data-slot="permission-spacer" aria-hidden="true" />

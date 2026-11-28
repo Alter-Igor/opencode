@@ -46,6 +46,15 @@ import {
   resolveVisionImage,
   visionImageDir,
 } from "./synapse-vision"
+import {
+  SYNAPSE_CONSULT_MODEL,
+  SYNAPSE_CONSULT_MAX_QUESTION_CHARS,
+  consultEnabled,
+  consultGitTripwires,
+  consultRegistrationAllowed,
+  createConsultBudget,
+  runSynapseConsult,
+} from "./synapse-consult"
 
 export const KEYSTONE_ISSUER = "https://identity.alterspective.com.au"
 export const KEYSTONE_REGISTER = `${KEYSTONE_ISSUER}/api/oauth/register`
@@ -1039,6 +1048,14 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
   const audience = options?.audience || SYNAPSE_AUDIENCE
   const userAgent = `opencode/${InstallationVersion}`
   const privacyTier = options?.privacyTier ?? forcedPrivacyTier()
+  // synapse_consult: per-plugin-instance budget so one runaway session cannot spam escalations.
+  const consultBudget = createConsultBudget()
+  // A forced non-cloud-ok tier or a switched-off feature removes the tool entirely (see
+  // consultRegistrationAllowed): a session that can never escalate must not see an
+  // invitation to try, and the guard plugin (internal.ts, guarded) keeps the ask
+  // structurally human-owned whenever the tool does exist.
+  const consultActive = consultRegistrationAllowed(process.env, privacyTier)
+  let consultModelCatalog: string[] | undefined
   // Set by the auth loader per request: true when the credential is a Keystone
   // JWT (MCP bridge path, text tool-call protocol), false on the native REST path.
   let bridgeMode = false
@@ -1267,6 +1284,9 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
           )
         }, synapseModelsFailuresSeen),
       })
+      // synapse_consult: remember the advertised ids so a requested model can be checked
+      // against the catalog instead of trusting the shape of the argument alone.
+      consultModelCatalog = Object.keys(seeded.models ?? {})
     },
     auth: {
       provider: "synapse",
@@ -2674,6 +2694,59 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
           }
         },
       }),
+      ...(consultActive
+        ? {
+            synapse_consult: tool({
+              description: [
+                "Ask a stronger Synapse model for reasoning help on ONE abstract, de-identified question.",
+                "Use it when you are genuinely blocked on hard conceptual, algorithmic, or architectural reasoning - not for missing capabilities",
+                "(use synapse_vision for images) or missing data. You must write the question yourself, abstracted: NO code, file contents, paths,",
+                "client or project names, URLs, emails, or identifiers. The exact question text is shown to the human for approval before anything leaves the machine,",
+                "and it is scrubbed for credentials - a rejected question means write it more abstractly.",
+                "Max 5 questions per session; a blocked attempt is a human decision, do not retry.",
+                "The answer is an ADVISORY from a stronger model: verify it against the repo, tests, and your own rules before acting.",
+                "Set quality_tier explicitly (economy|balanced|premium, default balanced); omit model unless you need a specific catalog id.",
+              ].join(" "),
+              args: {
+                question: tool.schema
+                  .string()
+                  .describe(`Abstract, de-identified question, at most ${SYNAPSE_CONSULT_MAX_QUESTION_CHARS} characters. No code, paths, names, URLs, or identifiers.`),
+                model: tool.schema.string().optional().describe(`Synapse catalog model id. Default "${SYNAPSE_CONSULT_MODEL}" (gateway routing).`),
+                quality_tier: tool.schema.string().optional().describe("Declared quality tier: economy|balanced|premium (default balanced)."),
+              },
+              async execute(args, context) {
+                context.metadata({ title: "Consulting a stronger Synapse model" })
+                return await runSynapseConsult(
+                  { question: args.question, model: args.model, qualityTier: args.quality_tier },
+                  {
+                    sessionID: context.sessionID,
+                    agent: context.agent,
+                    ask: (input) => context.ask(input),
+                    budget: consultBudget,
+                    enabled: consultEnabled(),
+                    privacyTier,
+                    target: () => modelsTarget,
+                    token: () => synapseToolToken(),
+                    userAgent,
+                    tripwires: () => consultGitTripwires(context.directory),
+                    allowedModels: () => consultModelCatalog,
+                    log: (entry) =>
+                      sessionObserver.logDiagnostic(
+                        {
+                          timestamp: new Date().toISOString(),
+                          // Consult decisions ride the ESCALATION diagnostic channel (AIESC-03);
+                          // the consult-specific event lives in details.
+                          type: "ESCALATION",
+                          details: { event: entry.type, ...entry.details },
+                        },
+                        input.directory,
+                      ),
+                  },
+                )
+              },
+            }),
+          }
+        : {}),
       synapse_vision: tool({
         description: [
           "Look at an image with Synapse vision and answer a question about it. Use this when the current model cannot see images",
