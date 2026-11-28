@@ -136,6 +136,22 @@ export function permissionPresentation(
     }
   }
 
+  if (action === "synapse_consult") {
+    const question = text(metadata.question)
+    const model = text(metadata.model)
+    const tier = text(metadata.quality_tier)
+    return {
+      icon: "?",
+      title: "Escalate abstract question to a Synapse cloud model",
+      lines: [
+        ...(question ? [`Question that will be sent:`, `  ${question}`, ""] : ["No question text was provided — reject."]),
+        ...(model ? [`Model requested: ${model}`] : []),
+        ...(tier ? [`Quality tier: ${tier}`] : []),
+        "This exact question text leaves the machine; nothing else from the session does.",
+      ],
+    }
+  }
+
   return {
     icon: "⚙",
     title: `Call tool ${source.action}`,
