@@ -1888,6 +1888,96 @@ export interface FormApi<E = never> {
   readonly list: FormListOperation<E>
 }
 
+export type ServerCoworkPeersInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
+export type ServerCoworkPeersOutput = {
+  readonly location: Location.PublicRef
+  readonly data: {
+    readonly repoKey: string
+    readonly peers: ReadonlyArray<{
+      readonly sessionID: Session.ID
+      readonly title?: string | undefined
+      readonly directory: string
+      readonly model?: string | undefined
+      readonly parentID?: Session.ID | undefined
+    }>
+  }
+}
+export type ServerCoworkPeersOperation<E = never> = (
+  input?: ServerCoworkPeersInput,
+) => Effect.Effect<ServerCoworkPeersOutput, E>
+
+export type ServerCoworkClaimInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: Session.ID
+  readonly directory?: string | undefined
+  readonly filePath: string
+}
+export type ServerCoworkClaimOutput = {
+  readonly location: Location.PublicRef
+  readonly data: {
+    readonly ok: boolean
+    readonly conflict: boolean
+    readonly holder?: Session.ID | undefined
+    readonly expiresAt?: number | undefined
+  }
+}
+export type ServerCoworkClaimOperation<E = never> = (
+  input: ServerCoworkClaimInput,
+) => Effect.Effect<ServerCoworkClaimOutput, E>
+
+export type ServerCoworkReleaseInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: Session.ID
+  readonly directory?: string | undefined
+  readonly filePath: string
+}
+export type ServerCoworkReleaseOutput = {
+  readonly location: Location.PublicRef
+  readonly data: { readonly ok: boolean }
+}
+export type ServerCoworkReleaseOperation<E = never> = (
+  input: ServerCoworkReleaseInput,
+) => Effect.Effect<ServerCoworkReleaseOutput, E>
+
+export type ServerCoworkClashesInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: Session.ID
+  readonly directory?: string | undefined
+  readonly filePath: string
+}
+export type ServerCoworkClashesOutput = {
+  readonly location: Location.PublicRef
+  readonly data: {
+    readonly clashes: ReadonlyArray<{ readonly file: string; readonly otherSessions: ReadonlyArray<Session.ID> }>
+  }
+}
+export type ServerCoworkClashesOperation<E = never> = (
+  input: ServerCoworkClashesInput,
+) => Effect.Effect<ServerCoworkClashesOutput, E>
+
+export type ServerCoworkCoordinateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: Session.ID
+  readonly to: Session.ID
+  readonly kind: "yield" | "status" | "handoff"
+  readonly note?: string | undefined
+}
+export type ServerCoworkCoordinateOutput = {
+  readonly location: Location.PublicRef
+  readonly data: { readonly ok: boolean; readonly kind: string; readonly to: Session.ID }
+}
+export type ServerCoworkCoordinateOperation<E = never> = (
+  input: ServerCoworkCoordinateInput,
+) => Effect.Effect<ServerCoworkCoordinateOutput, E>
+
+export interface ServerCoworkApi<E = never> {
+  readonly peers: ServerCoworkPeersOperation<E>
+  readonly claim: ServerCoworkClaimOperation<E>
+  readonly release: ServerCoworkReleaseOperation<E>
+  readonly clashes: ServerCoworkClashesOperation<E>
+  readonly coordinate: ServerCoworkCoordinateOperation<E>
+}
+
 export type PermissionRequestListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type PermissionRequestListOutput = {
   readonly location: Location.PublicRef
@@ -2144,6 +2234,9 @@ export type EventSubscribeInput = {
         | "vcs.branch.updated"
         | "mcp.status.changed"
         | "mcp.resources.changed"
+        | "cowork.clash"
+        | "cowork.coord"
+        | "cowork.claim"
         | `${"rpc."}${string}`
       >
     | undefined
@@ -3051,6 +3144,7 @@ export interface AppApi<E = never> {
   readonly credential: CredentialApi<E>
   readonly project: ProjectApi<E>
   readonly form: FormApi<E>
+  readonly "server.cowork": ServerCoworkApi<E>
   readonly permission: PermissionApi<E>
   readonly file: FileApi<E>
   readonly command: CommandApi<E>

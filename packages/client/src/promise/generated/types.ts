@@ -2101,6 +2101,33 @@ export type McpResourcesChanged = {
   data: { server: string }
 }
 
+export type CoworkClash = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "cowork.clash"
+  location?: LocationRef
+  data: { sessionID: SessionID; clashers: Array<SessionID>; file: string }
+}
+
+export type CoworkCoord = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "cowork.coord"
+  location?: LocationRef
+  data: { sessionID: SessionID; from: SessionID; kind: "yield" | "status" | "handoff" }
+}
+
+export type CoworkClaim = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "cowork.claim"
+  location?: LocationRef
+  data: { sessionID: SessionID; file: string; action: "claimed" | "released"; holder?: SessionID }
+}
+
 export type SessionToolSuccess = {
   id: EventID
   created: number
@@ -2931,6 +2958,9 @@ export type V2Event =
   | VcsBranchUpdated
   | McpStatusChanged
   | McpResourcesChanged
+  | CoworkClash
+  | CoworkCoord
+  | CoworkClaim
   | V2EventRpc
   | V2EventServerConnected
 
@@ -4210,6 +4240,68 @@ export type FormListInput = { readonly location?: { readonly directory?: string 
 
 export type FormListOutput = { location: LocationPublicRef; data: Array<FormInfo> }
 
+export type ServerCoworkPeersInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
+
+export type ServerCoworkPeersOutput = {
+  location: LocationPublicRef
+  data: {
+    repoKey: string
+    peers: Array<{
+      sessionID: SessionID
+      title?: string | undefined
+      directory: string
+      model?: string | undefined
+      parentID?: SessionID | undefined
+    }>
+  }
+}
+
+export type ServerCoworkClaimInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: string
+  readonly directory?: string | undefined
+  readonly filePath: string
+}
+
+export type ServerCoworkClaimOutput = {
+  location: LocationPublicRef
+  data: { ok: boolean; conflict: boolean; holder?: SessionID | undefined; expiresAt?: number | undefined }
+}
+
+export type ServerCoworkReleaseInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: string
+  readonly directory?: string | undefined
+  readonly filePath: string
+}
+
+export type ServerCoworkReleaseOutput = { location: LocationPublicRef; data: { ok: boolean } }
+
+export type ServerCoworkClashesInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: string
+  readonly directory?: string | undefined
+  readonly filePath: string
+}
+
+export type ServerCoworkClashesOutput = {
+  location: LocationPublicRef
+  data: { clashes: Array<{ file: string; otherSessions: Array<SessionID> }> }
+}
+
+export type ServerCoworkCoordinateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: string
+  readonly to: string
+  readonly kind: "yield" | "status" | "handoff"
+  readonly note?: string | undefined
+}
+
+export type ServerCoworkCoordinateOutput = {
+  location: LocationPublicRef
+  data: { ok: boolean; kind: string; to: SessionID }
+}
+
 export type PermissionRequestListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type PermissionRequestListOutput = { location: LocationPublicRef; data: Array<PermissionRequest> }
@@ -4421,6 +4513,9 @@ export type EventSubscribeInput = {
         | "vcs.branch.updated"
         | "mcp.status.changed"
         | "mcp.resources.changed"
+        | "cowork.clash"
+        | "cowork.coord"
+        | "cowork.claim"
         | `${"rpc."}${string}`
       >
     | undefined

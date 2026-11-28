@@ -89,6 +89,8 @@ import { ShellTool } from "../tool/plugin/shell.js"
 import { SkillTool } from "../tool/plugin/skill.js"
 import { SubagentTool } from "../tool/plugin/subagent.js"
 import { SendMessageTool } from "../tool/send_message.js"
+import { CoworkTool } from "../tool/plugin/cowork.js"
+import { Cowork } from "../cowork.js"
 import { TodoTool } from "../tool/plugin/todo.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
@@ -120,6 +122,8 @@ import { WellKnownPlugin } from "../wellknown/plugin.js"
 import { AlterspectiveRagStandardsPlugin } from "./alterspective-rag-standards.js"
 import { OpencodealtDocsPlugin } from "./opencodealt-docs.js"
 import { SmallModelDelegationPlugin } from "./small-model-delegation.js"
+import { HandoverCompactionPlugin } from "./handover-compaction.js"
+import { SynapseConsultGuardPlugin } from "./synapse-consult-guard.js"
 import { SynapseAuthPlugin } from "./synapse.js"
 import { fromLegacyV1Plugin } from "./v1-adapter.js"
 
@@ -164,6 +168,7 @@ const services = [
   Session.Service,
   SessionCompaction.Service,
   SessionInstructions.Service,
+  Cowork.Service,
   SubagentJob.Service,
   SharedCache.Service,
   Shell.Service,
@@ -181,8 +186,7 @@ const services = [
 
 export type Requirements = Context.Service.Identifier<(typeof services)[number]>
 
-export const requirements = LayerNode.group([
-  Agent.node,
+export const requirements = LayerNode.group([  Agent.node,
   Artifact.node,
   AppProcess.node,
   Provider.node,
@@ -222,6 +226,7 @@ export const requirements = LayerNode.group([
   Session.node,
   SessionCompaction.node,
   SessionInstructions.node,
+  Cowork.node,
   SubagentJob.node,
   SharedCache.node,
   Shell.node,
@@ -280,6 +285,7 @@ const pre = [
   SkillTool.Plugin,
   SubagentTool.Plugin,
   SendMessageTool.Plugin,
+  CoworkTool.Plugin,
   TodoTool.Plugin,
   WebFetchTool.Plugin,
   WebSearchTool.Plugin,
@@ -311,11 +317,18 @@ const post = [
   fromLegacyV1Plugin("opencode.fork.opencodealt-docs", OpencodealtDocsPlugin),
   fromLegacyV1Plugin("opencode.fork.small-model-delegation", SmallModelDelegationPlugin),
   fromLegacyV1Plugin("opencode.fork.rag-standards", AlterspectiveRagStandardsPlugin),
+  HandoverCompactionPlugin.Plugin,
+  SynapseConsultGuardPlugin.Plugin,
 ] as const satisfies readonly InternalPlugin[]
 
 // Repository config must not switch off policy enforcement or the Console connection that delivers
-// organization statements, so plugin remove operations skip these IDs.
-export const guarded: ReadonlySet<string> = new Set([OpencodePlugin.id, ConfigPolicyPlugin.Plugin.id])
+// organization statements, so plugin remove operations skip these IDs. The consult guard is
+// guarded for the same reason: removing it would leave the synapse_consult tool auto-approvable.
+export const guarded: ReadonlySet<string> = new Set([
+  OpencodePlugin.id,
+  ConfigPolicyPlugin.Plugin.id,
+  SynapseConsultGuardPlugin.Plugin.id,
+])
 
 export const list = Effect.fn("PluginInternal.list")(function* () {
   // Capture only services; activation supplies the child Scope and batching context.

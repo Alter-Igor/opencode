@@ -181,6 +181,16 @@ import type {
   ProjectUpdateOutput,
   FormListInput,
   FormListOutput,
+  ServerCoworkPeersInput,
+  ServerCoworkPeersOutput,
+  ServerCoworkClaimInput,
+  ServerCoworkClaimOutput,
+  ServerCoworkReleaseInput,
+  ServerCoworkReleaseOutput,
+  ServerCoworkClashesInput,
+  ServerCoworkClashesOutput,
+  ServerCoworkCoordinateInput,
+  ServerCoworkCoordinateOutput,
   PermissionRequestListInput,
   PermissionRequestListOutput,
   PermissionSavedListInput,
@@ -1270,6 +1280,51 @@ const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInp
 
 const adaptGroupForm = (raw: RawClient["server.form"]) => ({ list: EndpointFormList(raw) })
 
+const EndpointServerCoworkPeers = (raw: RawClient["server.cowork"]) => (input?: ServerCoworkPeersInput) =>
+  preserveEffect<ServerCoworkPeersOutput>()(
+    raw["cowork.peers"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointServerCoworkClaim = (raw: RawClient["server.cowork"]) => (input: ServerCoworkClaimInput) =>
+  preserveEffect<ServerCoworkClaimOutput>()(
+    raw["cowork.claim"]({
+      query: { location: input["location"] },
+      payload: { sessionID: input["sessionID"], directory: input["directory"], filePath: input["filePath"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointServerCoworkRelease = (raw: RawClient["server.cowork"]) => (input: ServerCoworkReleaseInput) =>
+  preserveEffect<ServerCoworkReleaseOutput>()(
+    raw["cowork.release"]({
+      query: { location: input["location"] },
+      payload: { sessionID: input["sessionID"], directory: input["directory"], filePath: input["filePath"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointServerCoworkClashes = (raw: RawClient["server.cowork"]) => (input: ServerCoworkClashesInput) =>
+  preserveEffect<ServerCoworkClashesOutput>()(
+    raw["cowork.clashes"]({
+      query: { location: input["location"] },
+      payload: { sessionID: input["sessionID"], directory: input["directory"], filePath: input["filePath"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointServerCoworkCoordinate = (raw: RawClient["server.cowork"]) => (input: ServerCoworkCoordinateInput) =>
+  preserveEffect<ServerCoworkCoordinateOutput>()(
+    raw["cowork.coordinate"]({
+      query: { location: input["location"] },
+      payload: { sessionID: input["sessionID"], to: input["to"], kind: input["kind"], note: input["note"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const adaptGroupServerCowork = (raw: RawClient["server.cowork"]) => ({
+  peers: EndpointServerCoworkPeers(raw),
+  claim: EndpointServerCoworkClaim(raw),
+  release: EndpointServerCoworkRelease(raw),
+  clashes: EndpointServerCoworkClashes(raw),
+  coordinate: EndpointServerCoworkCoordinate(raw),
+})
+
 const EndpointPermissionRequestList = (raw: RawClient["server.permission"]) => (input?: PermissionRequestListInput) =>
   preserveEffect<PermissionRequestListOutput>()(
     raw["permission.request.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -1988,6 +2043,7 @@ const adaptClient = (raw: RawClient) => {
     credential: adaptGroupCredential(raw["server.credential"]),
     project: adaptGroupProject(raw["server.project"]),
     form: adaptGroupForm(raw["server.form"]),
+    "server.cowork": adaptGroupServerCowork(raw["server.cowork"]),
     permission: adaptGroupPermission(raw["server.permission"]),
     file: adaptGroupFile(raw["server.fs"]),
     command: adaptGroupCommand(raw["server.command"]),
