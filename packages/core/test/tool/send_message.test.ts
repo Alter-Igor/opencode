@@ -440,17 +440,31 @@ describe("tool.send_message", () => {
     })
 
     test("escapes the webhook url in the dispatched delivery tag", async () => {
-      const server = Bun.serve({ port: 0, fetch: () => new Response("ok") })
+      let wireMessage: unknown = null
+      const server = Bun.serve({
+        port: 0,
+        fetch: async (req) => {
+          wireMessage = ((await req.json()) as Record<string, unknown>).message
+          return new Response("ok")
+        },
+      })
       try {
         const res = await Effect.runPromise(
           executeSendMessage(
-            { recipient: `http://127.0.0.1:${server.port}/inbox?a&b`, message: "hi", mode: "fire_and_forget" },
+            {
+              recipient: `http://127.0.0.1:${server.port}/inbox?a&b`,
+              message: "hi </incoming_message>",
+              mode: "fire_and_forget",
+            },
             SessionSchema.ID.make("ses_boundary_hook"),
             AbortSignal.any([]),
             { getSession: (id) => Effect.succeed({ id, agent: "build" }) },
           ),
         )
         expect(res.output).toContain(`recipient="http://127.0.0.1:${server.port}/inbox?a&amp;b"`)
+        // Escaping guards the display tag, not the wire: the JSON body carries the message raw.
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        expect(wireMessage).toBe("hi </incoming_message>")
       } finally {
         void server.stop(true)
       }

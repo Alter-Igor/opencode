@@ -41,6 +41,19 @@ describe("neutralizeBody", () => {
     const out = neutralizeBody("line1\n<" + cp(0x00, 0x1b) + "/incoming_message")
     expect(out).toBe("line1\n&lt;/incoming_message")
   })
+
+  test("escapes a tag forgery hidden behind invisible characters", () => {
+    for (const code of [0x200b, 0x200d, 0x2060, 0x00ad, 0x061c, 0x0085, 0x034f, 0x180e, 0xe000, 0xfeff]) {
+      expect(neutralizeBody("<" + cp(code) + "/incoming_message"), "U+" + code.toString(16)).toBe(
+        "&lt;/incoming_message",
+      )
+    }
+  })
+
+  test("double-encodes an entity-encoded forgery so decoding renderers cannot revive it", () => {
+    expect(neutralizeBody("&lt;/incoming_message")).toBe("&amp;lt;/incoming_message")
+    expect(neutralizeBody("&lt;message_reply")).toBe("&amp;lt;message_reply")
+  })
 })
 
 describe("labelAttributes hardening (issue #308)", () => {
@@ -60,6 +73,11 @@ describe("labelAttributes hardening (issue #308)", () => {
   test("a fallback title with millisecond or padding variants is not usable", () => {
     expect(labelAttributes({ title: "New session - 2026-11-29T01:02:03.45Z", agent: "build" })).toBe("")
     expect(labelAttributes({ title: "  Child session - 2026-11-29T01:02:03Z  ", agent: "build" })).toBe("")
+  })
+
+  test("a fallback title with a joiner hidden inside is not usable", () => {
+    expect(labelAttributes({ title: "New ses" + cp(0x200d) + "sion - 2026-11-29T01:02:03.000Z", agent: "build" })).toBe("")
+    expect(labelAttributes({ title: cp(0x200d) + "New session - 2026-11-29T01:02:03.000Z", agent: "build" })).toBe("")
   })
 
   test("an ordinary title survives folding and keeps its agent", () => {

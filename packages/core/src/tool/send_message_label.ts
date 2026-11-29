@@ -34,6 +34,14 @@ const FALLBACK_LOOKALIKE = /^(New session|Child session) - \d{4}-\d{2}-\d{2}T\d{
 
 const JOINERS = new RegExp(`[${String.fromCodePoint(0x200c, 0x200d)}]`, "g")
 
+// For bodies, the joiner exemption of FORMAT_CHARACTERS is not needed: the text is not a title,
+// and a joiner hidden between `<` and a tag name would render the forgery to the reader. Strips
+// every format character, the C1 controls, and the BMP private use area (which can render blank).
+const BODY_INVISIBLE = new RegExp(
+  `[\\p{Cf}\\u0080-\\u009f\\uE000-\\uF8FF]`,
+  "gu",
+)
+
 // Escapes text for one double-quoted attribute. No clipping: use it for values that must stay whole.
 export function escapeAttribute(text: string) {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
@@ -68,19 +76,28 @@ export function attributeValue(text: string) {
 // `agent` is the agent id, the same value `agent:<id>` accepts.
 export function labelAttributes(info: Labelled | undefined) {
   const title = info?.title ? singleLine(info.title) : ""
-  if (!title || !title.replace(JOINERS, "") || isFallbackTitle(title) || FALLBACK_LOOKALIKE.test(title)) return ""
+  // The guard text drops the preserved joiners, so a lookalike cannot hide one inside "New ses<ZWJ>ion".
+  const guarded = title.replace(JOINERS, "")
+  if (!guarded || isFallbackTitle(guarded) || FALLBACK_LOOKALIKE.test(guarded)) return ""
   const agent = info?.agent ? attributeValue(info.agent) : ""
   return ` from_title="${attributeValue(title)}"${agent ? ` from_agent="${agent}"` : ""}`
 }
 
 // Bodies are wrapped in tags, so tag-like text inside a body must not end the real tag early and
-// open a forged one (issue #308). The `<` before any wrapper tag name is escaped; the reader still
-// sees what was written, just not as markup. Only the real opening tag's `from` identifies a sender.
-// Control characters other than tab and newline go first so `<` + control + tag cannot dodge the
-// escape by hiding between them.
+// open a forged one (issue #308). Invisible characters go first (controls, all Cf including the
+// joiners, C1, unassigned/surrogates, ignorable fillers, hidden selectors, private use), because
+// `<` + invisible + name dodges the escape while still rendering as a tag to the reader. Then the
+// `<` before any wrapper tag name is escaped; the reader still sees what was written, just not as
+// markup. A body already carrying `&lt;` before a wrapper name is double-encoded so a decoding
+// renderer cannot re-materialize the forged tag. Only the real opening tag's `from` is a sender.
 export function neutralizeBody(text: string) {
   return text
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, " ")
+    .replace(BODY_INVISIBLE, "")
+    .replace(UNRESERVED_CHARACTERS, "")
+    .replace(HIDDEN_SELECTORS, "")
+    .replace(FILLER_CHARACTERS, "")
+    .replace(/&lt;\s*(\/?)\s*(incoming_message|message_reply|message_delivery)/gi, "&amp;lt;$1$2")
     .replace(/<\s*(\/?)\s*(incoming_message|message_reply|message_delivery)/gi, "&lt;$1$2")
 }
 
