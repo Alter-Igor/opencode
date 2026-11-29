@@ -16,7 +16,10 @@ export * as SynapseConsult from "./synapse-consult.js"
 import { redactSecrets } from "./secret-redaction"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
+import fs from "node:fs/promises"
+import path from "node:path"
 import { promisify } from "node:util"
+import { Global } from "@opencode/util/global"
 
 const runExec = promisify(execFile)
 
@@ -149,6 +152,12 @@ export interface ConsultBudget {
   used(sessionID: string): number
 }
 
+/** Capabilities only the durable variant has; tests await the queued write. */
+export interface DurableConsultBudget extends ConsultBudget {
+  /** Resolves once every queued save attempt has finished (success or failure). */
+  flush(): Promise<void>
+}
+
 export function createConsultBudget(max = SYNAPSE_CONSULT_MAX_PER_SESSION): ConsultBudget {
   const used = new Map<string, number>()
   return {
@@ -172,6 +181,152 @@ export function createConsultBudget(max = SYNAPSE_CONSULT_MAX_PER_SESSION): Cons
       return true
     },
     used: (sessionID) => used.get(sessionID) ?? 0,
+  }
+}
+
+/** One session's durable spend: permits used, and when it last consulted. */
+export interface ConsultBudgetEntry {
+  count: number
+  at: number
+}
+
+export interface ConsultBudgetStore {
+  load(): Promise<Record<string, ConsultBudgetEntry>>
+  save(entries: Record<string, ConsultBudgetEntry>): Promise<void>
+}
+
+/** A week without consulting releases a session's claim on the store: it is a new task. */
+const CONSULT_BUDGET_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * JSON file store beside `synapse-models.json`. Two details are load-bearing:
+ * the write goes to a sibling temp file and is renamed into place, because a
+ * torn file parses as empty and would silently hand every session a fresh
+ * budget; and `save` merges with what is already on disk taking the higher
+ * count, because a TUI and a `serve` share one file and neither may lower the
+ * other's spend. Parse errors read as empty (rate limiting only, never the
+ * human gate); write errors propagate to the caller, which ignores them.
+ */
+export function fileConsultBudgetStore(
+  file: string = path.join(Global.Path.state, "synapse-consult-budget.json"),
+): ConsultBudgetStore {
+  const read = async (): Promise<Record<string, ConsultBudgetEntry>> => {
+    try {
+      const data: unknown = JSON.parse(await fs.readFile(file, "utf8"))
+      if (typeof data !== "object" || data === null || Array.isArray(data)) return {}
+      const entries: Record<string, ConsultBudgetEntry> = {}
+      for (const [sessionID, entry] of Object.entries(data)) {
+        if (typeof entry !== "object" || entry === null) continue
+        const { count, at } = entry as Partial<ConsultBudgetEntry>
+        if (typeof count === "number" && typeof at === "number") entries[sessionID] = { count, at }
+      }
+      return entries
+    } catch {
+      return {}
+    }
+  }
+  return {
+    load: read,
+    save: async (next) => {
+      const now = Date.now()
+      const merged = await read()
+      for (const [sessionID, entry] of Object.entries(next)) {
+        const existing = merged[sessionID]
+        merged[sessionID] = existing
+          ? { count: Math.max(existing.count, entry.count), at: Math.max(existing.at, entry.at) }
+          : entry
+      }
+      // Prune expired entries before writing so the file stays bounded even if
+      // another process wrote an old entry concurrently.
+      for (const [sessionID, entry] of Object.entries(merged)) {
+        if (now - entry.at > CONSULT_BUDGET_TTL_MS) delete merged[sessionID]
+      }
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      // Temp + rename, and the data is fsynced before the rename: without the
+      // sync, an ext4-style ordering can make the renamed file visible while
+      // still empty, which is the exact failure this write exists to prevent.
+      const temp = `${file}.${process.pid}.tmp`
+      await fs.writeFile(temp, JSON.stringify(merged))
+      const handle = await fs.open(temp, "r+")
+      try {
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+      await fs.rename(temp, file)
+    },
+  }
+}
+
+/**
+ * Durable variant of {@link createConsultBudget}: the counter survives a plugin
+ * restart, which closes the half of AIESC-03 that its Known limitations leave
+ * open for clients ("durable counters are gateway-side future work" - filed as
+ * Alterspective-Synapse#2664). The API stays synchronous so `runSynapseConsult`
+ * and the existing tests are untouched: hydration happens once here, and each
+ * take is appended to a serialized write queue. A write that never lands costs
+ * at most one permit, and every consult still needs its own approval - this is
+ * rate limiting, never the guard.
+ *
+ * Known trade-off, accepted deliberately: two processes (a TUI and a `serve`)
+ * may both read before either writes, so one increment is lost and the counter
+ * ends up *under*-counted. The merge-on-save rule means the error is always in
+ * the lenient direction, and the human gate is per-call regardless. A cross-file
+ * lock would buy precision on a rate limit that does not need it.
+ */
+export async function createDurableConsultBudget(
+  store: ConsultBudgetStore = fileConsultBudgetStore(),
+  max = SYNAPSE_CONSULT_MAX_PER_SESSION,
+  onError: (error: unknown) => void = () => {},
+): Promise<DurableConsultBudget> {
+  const startedAt = Date.now()
+  const used = new Map<string, ConsultBudgetEntry>()
+  for (const [sessionID, entry] of Object.entries(await store.load()))
+    if (startedAt - entry.at <= CONSULT_BUDGET_TTL_MS) used.set(sessionID, entry)
+
+  let saving = Promise.resolve()
+  let lastSave = Promise.resolve()
+  const persist = () => {
+    // Expired sessions are dropped here too, so the file stays bounded even
+    // when a long-lived server keeps consulting new ones.
+    const now = Date.now()
+    const snapshot: Record<string, ConsultBudgetEntry> = {}
+    for (const [sessionID, entry] of used) if (now - entry.at <= CONSULT_BUDGET_TTL_MS) snapshot[sessionID] = entry
+    const attempt = saving.then(() => store.save(snapshot))
+    // Keep the queue alive whatever the store did, and let flush() report the
+    // outcome of the most recent attempt to a caller that cares (tests, shutdown).
+    // Every failed attempt is reported, not just the last: a lost write is a
+    // durability fact worth one audit line, and silent loss is what this guards.
+    saving = attempt.then(
+      () => {},
+      (error) => onError(error),
+    )
+    lastSave = attempt
+  }
+
+  return {
+    flush: () => lastSave,
+    used: (sessionID) => used.get(sessionID)?.count ?? 0,
+    take: (sessionID) => {
+      const entry = used.get(sessionID)
+      const count = entry?.count ?? 0
+      if (count >= max) return false
+      if (!entry && used.size >= SYNAPSE_CONSULT_BUDGET_SESSIONS) {
+        // Same rule as the in-memory budget: evict an unspent session before a
+        // spent one, so filling the table cannot hand a spent session a new limit.
+        let evicted = false
+        for (const [key, value] of used)
+          if (value.count < max) {
+            used.delete(key)
+            evicted = true
+            break
+          }
+        if (!evicted) return false
+      }
+      used.set(sessionID, { count: count + 1, at: Date.now() })
+      persist()
+      return true
+    },
   }
 }
 

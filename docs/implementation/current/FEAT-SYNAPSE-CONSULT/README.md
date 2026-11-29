@@ -71,12 +71,12 @@ Back as `<synapse-consult> UNTRUSTED ADVISORY` with `advisory_only`, `quality_ti
 ## ADR: accepted residual risks
 
 1. **The chosen topic can still indirectly identify a client.** The scrubber is a tripwire, not a sanitizer. Informed human approval of the exact text is the real confidentiality boundary. Integrity of the advisory is not claimed.
-2. **Budget counts are per-process.** A plugin recreation resets the 5/session counter. Durable accounting would need event-store integration; deferred until real abuse is observed.
+2. **Budget counter is durable, but not centrally.** The 5/session counter now persists to `<state>/synapse-consult-budget.json`, so a plugin restart cannot hand out fresh permits. Two processes (a TUI plus a `serve`) may both read before either writes, so a lost increment under-counts spend — the error is always in the lenient direction, and every call still needs its own human approval. A cross-process lock would buy precision on a rate limit that does not need it. Gateway-wide accounting is Synapse-side work: [Alterspective-Synapse#2664](https://github.com/Alterspective-Engine/Alterspective-Synapse/issues/2664).
 3. **Unattended runs deny escalations by design.** Headless CI cannot escalate; consult out of band or interactively. Fail-closed reading of AIESC-02.
 4. **Scrubber deliberately does not match everything.** Single-slash prose, client names absent from tripwires — both human-visible at the gate before anything leaves.
 5. **Guard rides fork plugin pipeline.** `OPENCODE_DISABLE_FORK_PLUGINS` removes tool and guard together (both-or-neither). An upstream refactor of permission settlement must re-run consult test files (AGENTS.md carries the command).
 6. **AIESC-03 gate record omits** `error-class`, `failure-count`, `approved_tier_or_model` fields (standard says should be present).
-7. **AIESC-07 fleet metrics and cross-session hints** not built — per-event JSONL only. Vacuously scope-safe.
+7. **AIESC-07 fleet metrics and cross-session hints** not built - per-event audit lines only. Vacuously scope-safe. Fleet metrics and the tenant-keyed hint store are gateway-side (the clause's `(tenant, agent, task-family, privacy-tier)` keys and its automated-cleanup duty cannot exist in a CLI plugin): [Alterspective-Synapse#2665](https://github.com/Alterspective-Engine/Alterspective-Synapse/issues/2665).
 
 ## Review record
 

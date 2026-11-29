@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import {
   SYNAPSE_CONSULT_MAX_QUESTION_CHARS,
   SYNAPSE_CONSULT_REFUSAL_LOCAL_ONLY,
@@ -11,10 +14,13 @@ import {
   consultSanitize,
   consultScrub,
   createConsultBudget,
+  createDurableConsultBudget,
+  fileConsultBudgetStore,
   runSynapseConsult,
   synapseConsultBody,
   validConsultModel,
   type SynapseConsultDeps,
+  type ConsultBudgetStore,
 } from "../../src/plugin/synapse-consult"
 
 function deps(over: Partial<SynapseConsultDeps> = {}): SynapseConsultDeps {
@@ -114,6 +120,86 @@ describe("createConsultBudget", () => {
     expect(budget.take("s1")).toBe(false)
     expect(budget.used("s1")).toBe(2)
     expect(budget.take("s2")).toBe(true)
+  })
+})
+
+describe("createDurableConsultBudget", () => {
+  test("survives a restart: count and cap carry across instances", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "consult-budget-"))
+    try {
+      const file = path.join(dir, "budget.json")
+      const first = await createDurableConsultBudget(fileConsultBudgetStore(file), 2)
+      expect(first.take("s1")).toBe(true)
+      expect(first.take("s1")).toBe(true)
+      expect(first.take("s1")).toBe(false)
+      await first.flush()
+      // A fresh process/plugin reads the same file and sees the spent budget.
+      const second = await createDurableConsultBudget(fileConsultBudgetStore(file), 2)
+      expect(second.used("s1")).toBe(2)
+      expect(second.take("s1")).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("a torn write leaves the real file untouched and reads as empty", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "consult-budget-"))
+    try {
+      const file = path.join(dir, "budget.json")
+      const first = await createDurableConsultBudget(fileConsultBudgetStore(file), 5)
+      first.take("s1")
+      await first.flush()
+      // Simulate a crash mid-write: only the sibling temp file exists, the real
+      // one does not. Durability is lost for that one increment - and only that.
+      await rm(file, { force: true })
+      await writeFile(`${file}.99999.tmp`, "not json{{")
+      const second = await createDurableConsultBudget(fileConsultBudgetStore(file), 5)
+      expect(second.used("s1")).toBe(0)
+      expect(second.take("s1")).toBe(true)
+      await second.flush()
+      // The next save renames a complete file into place; the orphan temp is
+      // never read back, so it cannot inject a spend this process never made.
+      const raw = JSON.parse(await readFile(file, "utf8")) as Record<string, { count: number }>
+      expect(raw.s1.count).toBe(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("a failing store loses the write, not the session's in-memory limit", async () => {
+    const failures: unknown[] = []
+    const failing: ConsultBudgetStore = {
+      load: async () => ({ s1: { count: 2, at: Date.now() } }),
+      save: async () => {
+        throw new Error("disk gone")
+      },
+    }
+    const budget = await createDurableConsultBudget(failing, 3, (error) => failures.push(error))
+    expect(budget.used("s1")).toBe(2)
+    expect(budget.take("s1")).toBe(true)
+    expect(budget.take("s1")).toBe(false)
+    await expect(budget.flush()).rejects.toThrow("disk gone")
+    // Every failed attempt is reported once: a lost write is a durability fact.
+    expect(failures).toHaveLength(1)
+  })
+
+  test("expired entries are dropped on load and on save", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "consult-budget-"))
+    try {
+      const file = path.join(dir, "budget.json")
+      const stale = Date.now() - 8 * 24 * 60 * 60 * 1000
+      await writeFile(file, JSON.stringify({ s_old: { count: 5, at: stale }, s_new: { count: 1, at: Date.now() } }))
+      const budget = await createDurableConsultBudget(fileConsultBudgetStore(file), 5)
+      expect(budget.used("s_old")).toBe(0)
+      expect(budget.used("s_new")).toBe(1)
+      budget.take("s_new")
+      await budget.flush()
+      const raw = JSON.parse(await readFile(file, "utf8")) as Record<string, { count: number }>
+      expect(raw.s_old).toBeUndefined()
+      expect(raw.s_new.count).toBe(2)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 
