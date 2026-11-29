@@ -188,4 +188,93 @@ describe("tool.send_message", () => {
       void server.stop(true)
     }
   })
+
+  describe("sender label", () => {
+    const sender = SessionSchema.ID.make("ses_label_sender")
+    const target = SessionSchema.ID.make("ses_label_target")
+
+    const capturingOps = (texts: string[]): SendMessagePromptOps => ({
+      resolvePromptParts: (template) => Effect.succeed([{ type: "text", text: template }]),
+      prompt: (input) => {
+        texts.push(input.parts.map((p) => p.text).join("\n"))
+        return Effect.succeed({ parts: [{ type: "text", text: "ok" }] })
+      },
+    })
+
+    const send = async (
+      senderInfo: { title?: string; agent?: string } | "fail",
+      mode: "fire_and_forget" | "wait_reply" = "fire_and_forget",
+      targetInfo: { title?: string; agent?: string } = { agent: "build" },
+    ) => {
+      const texts: string[] = []
+      const res = await Effect.runPromise(
+        executeSendMessage(
+          { recipient: `session:${target}`, message: "Ping", mode },
+          sender,
+          AbortSignal.any([]),
+          {
+            getSession: (id) =>
+              id === sender
+                ? senderInfo === "fail"
+                  ? Effect.fail("lookup failed")
+                  : Effect.succeed({ id, ...senderInfo })
+                : Effect.succeed({ id, ...targetInfo }),
+            promptOps: capturingOps(texts),
+          },
+        ),
+      )
+      return { res, text: texts[0] ?? "" }
+    }
+
+    test("names the sender by title and agent", async () => {
+      const { text } = await send({ title: "Fix cowork peer discovery", agent: "build" })
+      expect(text).toContain(
+        `<incoming_message from="session:${sender}" from_title="Fix cowork peer discovery" from_agent="build">`,
+      )
+    })
+
+    test("escapes quotes, angle brackets and ampersands in the title", async () => {
+      const { text } = await send({ title: 'Fix "cowork" <peer> & discovery', agent: "build" })
+      expect(text).toContain('from_title="Fix &quot;cowork&quot; &lt;peer&gt; &amp; discovery"')
+      expect(text.split("\n")[0]).not.toContain("<peer>")
+    })
+
+    test("keeps the plain tag when the sender lookup fails", async () => {
+      const { text } = await send("fail")
+      expect(text).toContain(`<incoming_message from="session:${sender}">`)
+      expect(text).not.toContain("from_title")
+      expect(text).not.toContain("from_agent")
+    })
+
+    test("leaves out a blank title and a missing agent", async () => {
+      const { text } = await send({ title: "   " })
+      expect(text).toContain(`<incoming_message from="session:${sender}">`)
+    })
+
+    test("clips a long title to 120 characters", async () => {
+      const { text } = await send({ title: "x".repeat(300) })
+      expect(text).toContain(`from_title="${"x".repeat(120)}"`)
+      expect(text).not.toContain("x".repeat(121))
+    })
+
+    test("folds newlines and control characters in the title into single spaces", async () => {
+      const { text } = await send({ title: "line one\nline two\t\u0000x" })
+      expect(text).toContain('from_title="line one line two x"')
+    })
+
+    test("puts the replier's title and agent on the reply tag", async () => {
+      const { res } = await send({ title: "Asker", agent: "build" }, "wait_reply", {
+        title: "Reviewer",
+        agent: "plan",
+      })
+      expect(res.output).toContain(
+        `<message_reply from="session:${target}" session="${target}" from_title="Reviewer" from_agent="plan">`,
+      )
+    })
+
+    test("keeps the plain reply tag when the replier has no title and agent is unknown", async () => {
+      const { res } = await send({ agent: "build" }, "wait_reply", {})
+      expect(res.output).toContain(`<message_reply from="session:${target}" session="${target}">`)
+    })
+  })
 })

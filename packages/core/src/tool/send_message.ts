@@ -8,6 +8,7 @@ import { Permission } from "../permission.js"
 import { Session } from "../session.js"
 import { SessionSchema } from "../session/schema.js"
 import DESCRIPTION from "./send_message.txt"
+import { labelAttributes } from "./send_message_label.js"
 
 export const id = "send_message"
 export const name = "send_message"
@@ -58,7 +59,7 @@ export interface SendMessagePromptOps {
 }
 
 export interface SendMessageDeps {
-  getSession: (id: SessionSchema.ID) => Effect.Effect<{ id: SessionSchema.ID; parentID?: SessionSchema.ID; agent?: string }, unknown>
+  getSession: (id: SessionSchema.ID) => Effect.Effect<{ id: SessionSchema.ID; parentID?: SessionSchema.ID; agent?: string; title?: string }, unknown>
   listSessions?: () => Effect.Effect<ReadonlyArray<{ id: SessionSchema.ID; parentID?: SessionSchema.ID; agent?: string }>, unknown>
   createSession?: (input: { parentID: SessionSchema.ID; title: string; agent: string }) => Effect.Effect<{ id: SessionSchema.ID; agent?: string }, unknown>
   resolveAgent?: (name: string) => Effect.Effect<{ name: string } | undefined, unknown>
@@ -308,9 +309,11 @@ export const executeSendMessage = Effect.fn("SendMessageTool.execute")(function*
     })
   }
 
+  // The receiver sees only this tag, so name the sender. A failed lookup keeps the plain tag.
+  const sender = yield* deps.getSession(sessionID).pipe(Effect.orElseSucceed(() => undefined))
   const senderAddress = `session:${sessionID}`
   const formattedMessage = [
-    `<incoming_message from="${senderAddress}"${params.correlation_id ? ` correlation_id="${params.correlation_id}"` : ""}>`,
+    `<incoming_message from="${senderAddress}"${labelAttributes(sender)}${params.correlation_id ? ` correlation_id="${params.correlation_id}"` : ""}>`,
     params.message,
     `</incoming_message>`,
   ].join("\n")
@@ -345,8 +348,9 @@ export const executeSendMessage = Effect.fn("SendMessageTool.execute")(function*
         parts,
       })
       const replyText = result.parts.findLast((p) => p.type === "text")?.text ?? ""
+      const replier = yield* deps.getSession(targetSessionID).pipe(Effect.orElseSucceed(() => undefined))
       return response(
-        `<message_reply from="${recipient}" session="${targetSessionID}">\n${replyText}\n</message_reply>`,
+        `<message_reply from="${recipient}" session="${targetSessionID}"${labelAttributes({ title: replier?.title, agent: replier?.agent ?? targetAgentName })}>\n${replyText}\n</message_reply>`,
         { target: recipient, targetSessionID, reply: replyText, status: "replied" },
         `Received reply from ${recipient}`,
       )
