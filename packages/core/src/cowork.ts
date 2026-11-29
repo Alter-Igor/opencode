@@ -8,6 +8,7 @@ import { KV } from "./kv.js"
 import { Session } from "./session.js"
 import { SessionErrors } from "./session/error.js"
 import { FileSystem } from "./filesystem.js"
+import { escapeAttribute, labelAttributes } from "./tool/send_message_label.js"
 import { CoworkEvent } from "@opencode/schema/cowork-event"
 import { SessionID } from "@opencode/schema/session-id"
 
@@ -133,7 +134,7 @@ export interface Interface {
     { readonly repoKey: string; readonly peers: readonly Peer[] },
     SessionErrors.NotFoundError | SessionErrors.InvalidListCursorError
   >
-  /** Send a protocol message into a peer session's loop. */
+  /** Send a protocol message into a peer session's loop. The steer text names the sender. */
   readonly coordinate: (input: {
     from: SessionID
     to: SessionID
@@ -143,6 +144,30 @@ export interface Interface {
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Cowork") {}
+
+const PROTOCOL: Record<"yield" | "status" | "handoff", string> = {
+  yield:
+    "Another agent working in this repository needs to proceed. Pause before your next file edit and wait for a status check from the coordinator.",
+  status:
+    "Report your current task, the files you are editing, and whether you are mid-edit. The coordinator is checking for conflicts with other agents in this repository.",
+  handoff: "Another agent is taking over this task. Finish your current edit, write a brief handover note if needed, and stop making further changes.",
+}
+
+// The steer text a peer receives from `coordinate`. The marker names who sent
+// it (issue #310): the session id is always there, and the sender's title and
+// agent ride along through the same sanitizer `send_message` uses, so a
+// session title cannot forge attributes or split the marker across lines.
+// Without a usable title the marker degrades to the id alone.
+export function coordinationText(input: {
+  kind: "yield" | "status" | "handoff"
+  from: string
+  sender?: { title?: string; agent?: string }
+  note?: string
+}) {
+  const marker = `COORDINATION [${input.kind}] from="session:${escapeAttribute(input.from)}"${labelAttributes(input.sender)}:`
+  const text = `${marker} ${PROTOCOL[input.kind]}`
+  return input.note ? `${text} Note: ${input.note.slice(0, 500)}` : text
+}
 
 const layer = Layer.effect(
   Service,
@@ -296,21 +321,12 @@ const layer = Layer.effect(
       }
     })
 
-    const PROTOCOL: Record<"yield" | "status" | "handoff", string> = {
-      yield:
-        "COORDINATION [yield]: Another agent working in this repository needs to proceed. Pause before your next file edit and wait for a status check from the coordinator.",
-      status:
-        "COORDINATION [status]: Report your current task, the files you are editing, and whether you are mid-edit. The coordinator is checking for conflicts with other agents in this repository.",
-      handoff:
-        "COORDINATION [handoff]: Another agent is taking over this task. Finish your current edit, write a brief handover note if needed, and stop making further changes.",
-    }
-
     const coordinate: Interface["coordinate"] = Effect.fn("Cowork.coordinate")(function* (input) {
       if (input.from === input.to) {
         return yield* new InvalidRequestError({ message: "Cannot coordinate with yourself" })
       }
-      const base = PROTOCOL[input.kind]
-      const text = input.note ? `${base} Note: ${input.note.slice(0, 500)}` : base
+      const sender = yield* sessions.get(input.from).pipe(Effect.orElseSucceed(() => undefined))
+      const text = coordinationText({ kind: input.kind, from: input.from, sender, note: input.note })
       yield* sessions.prompt({ sessionID: input.to, text, delivery: "steer" })
       yield* bus
         .publish(CoworkEvent.Coord, { sessionID: input.to, from: input.from, kind: input.kind })
