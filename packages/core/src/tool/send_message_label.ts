@@ -17,17 +17,22 @@ export function escapeAttribute(text: string) {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
 }
 
-// A session title is free text, so make it safe inside one double-quoted attribute.
-// Clip first so the cut can never land inside an entity such as `&amp;`.
-export function attributeValue(text: string) {
-  const oneLine = text
+// Fold free text to one line: controls become a space, invisible characters are dropped,
+// whitespace is collapsed. Nothing that survives can split the tag across lines.
+function singleLine(text: string) {
+  return text
     // C0 controls, DEL and C1 controls (this includes U+0085).
     .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
     .replace(FORMAT_CHARACTERS, "")
     .replace(HIDDEN_SELECTORS, "")
     .replace(/\s+/g, " ")
     .trim()
-  const clipped = [...oneLine].slice(0, MAX_LABEL_LENGTH).join("").trim()
+}
+
+// A session title is free text, so make it safe inside one double-quoted attribute.
+// Clip first so the cut can never land inside an entity such as `&amp;`.
+export function attributeValue(text: string) {
+  const clipped = [...singleLine(text)].slice(0, MAX_LABEL_LENGTH).join("").trim()
   return escapeAttribute(clipped)
 }
 
@@ -45,8 +50,10 @@ export function labelAttributes(info: Labelled | undefined) {
 // The opening tag the receiver reads. Every value that came from a model or a person is escaped,
 // so none of them can add an attribute of its own (such as a forged `from_title`).
 export function incomingOpenTag(from: string, sender: Labelled | undefined, correlationId?: string) {
-  const correlation = correlationId ? ` correlation_id="${escapeAttribute(correlationId)}"` : ""
-  return `<incoming_message from="${escapeAttribute(from)}"${labelAttributes(sender)}${correlation}>`
+  // The id is caller-written, so it gets the same single-line folding as the labels
+  // (no clip: the id must stay whole to match); one that folds away is omitted.
+  const correlation = correlationId ? singleLine(correlationId) : ""
+  return `<incoming_message from="${escapeAttribute(from)}"${labelAttributes(sender)}${correlation ? ` correlation_id="${escapeAttribute(correlation)}"` : ""}>`
 }
 
 export function replyOpenTag(from: string, session: string, replier: Labelled | undefined) {
