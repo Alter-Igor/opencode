@@ -123,9 +123,14 @@ export interface Interface {
   readonly clashes: (input: { sessionID: SessionID; directory: string; filePath: string }) => Effect.Effect<
     readonly TouchClash[]
   >
-  /** Active sessions (other than the given one) in the same repo. */
+  /**
+   * Peers of ONE session: its repo group plus sessions sharing its recent file
+   * touches. Returns the resolved repoKey too, so a caller never has to
+   * re-derive the grouping from its own context - a re-derived label drifts
+   * from the filter the moment the two directories differ.
+   */
   readonly peers: (input: { sessionID: SessionID; directory?: string }) => Effect.Effect<
-    readonly Peer[],
+    { readonly repoKey: string; readonly peers: readonly Peer[] },
     SessionErrors.NotFoundError | SessionErrors.InvalidListCursorError
   >
   /** Send a protocol message into a peer session's loop. */
@@ -264,28 +269,31 @@ const layer = Layer.effect(
       const registry = pruneRegistry(yield* load, now)
       const myTouches = new Set(Object.keys(registry.touches[input.sessionID] ?? {}))
       const listed = yield* sessions.list({ limit: 1000 })
-      return listed.data
-        .filter((candidate) => {
-          if (candidate.id === me.id) return false
-          if (!candidate.location.directory) return false
-          // same start folder: the classic co-work group
-          if (repoKey(candidate.location.directory) === repo) return true
-          // round-23: shared touched files — the actual work overlap, not just
-          // the starting folder. Both sessions touched the same file in-window.
-          const theirTouches = registry.touches[candidate.id]
-          if (!theirTouches) return false
-          for (const file of Object.keys(theirTouches)) {
-            if (myTouches.has(file)) return true
-          }
-          return false
-        })
-        .map((candidate) => ({
-          sessionID: candidate.id,
-          title: candidate.title,
-          directory: candidate.location.directory,
-          model: candidate.model ? `${candidate.model.providerID}/${candidate.model.id}` : undefined,
-          parentID: candidate.parentID,
-        }))
+      return {
+        repoKey: repo,
+        peers: listed.data
+          .filter((candidate) => {
+            if (candidate.id === me.id) return false
+            if (!candidate.location.directory) return false
+            // same start folder: the classic co-work group
+            if (repoKey(candidate.location.directory) === repo) return true
+            // round-23: shared touched files - the actual work overlap, not just
+            // the starting folder. Both sessions touched the same file in-window.
+            const theirTouches = registry.touches[candidate.id]
+            if (!theirTouches) return false
+            for (const file of Object.keys(theirTouches)) {
+              if (myTouches.has(file)) return true
+            }
+            return false
+          })
+          .map((candidate) => ({
+            sessionID: candidate.id,
+            title: candidate.title,
+            directory: candidate.location.directory,
+            model: candidate.model ? `${candidate.model.providerID}/${candidate.model.id}` : undefined,
+            parentID: candidate.parentID,
+          })),
+      }
     })
 
     const PROTOCOL: Record<"yield" | "status" | "handoff", string> = {

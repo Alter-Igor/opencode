@@ -34,8 +34,10 @@ const PeersQuery = Schema.Struct({
 /**
  * Co-work awareness + agent coordination (Alterspective port of the Flow Deck
  * round-14 feature). Advisory file claims, peer discovery, and the
- * yield/status/handoff coordination relay. All endpoints are location-scoped:
- * they operate on the repo of the requesting session/location.
+ * yield/status/handoff coordination relay. Claim/release/clashes are
+ * location-scoped: they operate on the repo of the requesting session/location.
+ * Peers is the exception - resolved purely from the acting session (see
+ * PeersQuery), matching what the agent tool reports.
  */
 export const makeCoworkGroup = <LocationId extends HttpApiMiddleware.AnyId, LocationService>(
   locationMiddleware: Context.Key<LocationId, LocationService>,
@@ -58,7 +60,7 @@ export const makeCoworkGroup = <LocationId extends HttpApiMiddleware.AnyId, Loca
             identifier: "cowork.peers",
             summary: "List co-working peers",
             description:
-              "Active sessions in the same repo as the acting session, plus sessions that touched the same files in-window.",
+              "Peers of the acting session: its repo group plus sessions that touched the same files in-window. The acting session itself is never listed. Discovery is resolved purely from the acting session; the request's location scope does not enter the computation.",
           }),
         ),
     )

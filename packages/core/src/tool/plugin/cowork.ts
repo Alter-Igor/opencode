@@ -79,7 +79,7 @@ export const Plugin = {
               const me = context.sessionID as Session.ID
               const action = input.action
               if (action === "peers") {
-                const peers = yield* cowork.peers({ sessionID: me })
+                const { peers } = yield* cowork.peers({ sessionID: me })
                 return {
                   output: {
                     action,

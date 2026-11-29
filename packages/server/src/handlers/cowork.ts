@@ -16,21 +16,22 @@ export const CoworkHandler = HttpApiBuilder.group(Api, "server.cowork", (handler
       .handle(
         "cowork.peers",
         Effect.fn(function* (ctx) {
-          // One definition of "peer": the core service, which matches the repo
-          // group AND shared touched files. Do not re-implement the filter here.
-          const location = yield* Location.Service
+          // One definition of "peer" AND of the repo label printed beside it:
+          // the core service resolves both purely from the acting session,
+          // never from the request's location scope. Do not re-implement the
+          // filter or the repoKey here - the stale inline filter this replaced
+          // returned different answers than the agent tool for the same
+          // question, and mixing a request directory with the acting
+          // session's file overlaps is how the two definitions re-diverge.
           return yield* response(
-            Effect.gen(function* () {
-              const peers = yield* cowork
-                .peers({ sessionID: ctx.query.sessionID, directory: location.directory })
-                .pipe(
-                  Effect.catchTag("Session.InvalidListCursorError", () =>
-                    Effect.die(new Error("unreachable: list without a cursor cannot produce an invalid-cursor error")),
-                  ),
-                  Effect.catchTag("Session.NotFoundError", (error) => Effect.fail(missingSession(error.sessionID))),
-                )
-              return { repoKey: Cowork.repoKey(location.directory), peers }
-            }),
+            cowork
+              .peers({ sessionID: ctx.query.sessionID })
+              .pipe(
+                Effect.catchTag("Session.InvalidListCursorError", () =>
+                  Effect.die(new Error("unreachable: list without a cursor cannot produce an invalid-cursor error")),
+                ),
+                Effect.catchTag("Session.NotFoundError", (error) => Effect.fail(missingSession(error.sessionID))),
+              ),
           )
         }),
       )
