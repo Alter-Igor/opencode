@@ -274,13 +274,33 @@ describe("tool.send_message", () => {
       expect(text).toContain('from_title="line one line two x"')
     })
 
+    // These build the awkward characters from code points so no invisible character sits in this source file.
     test("strips invisible format characters but keeps joined emoji", async () => {
-      const { text } = await send({ title: "a‮b​c \u{1F468}‍\u{1F469}" })
-      expect(text).toContain('from_title="abc \u{1F468}‍\u{1F469}"')
+      const [rlo, zwsp, zwj] = [0x202e, 0x200b, 0x200d].map((codePoint) => String.fromCodePoint(codePoint))
+      const joined = `${String.fromCodePoint(0x1f468)}${zwj}${String.fromCodePoint(0x1f469)}`
+      const { text } = await send({ title: `a${rlo}b${zwsp}c ${joined}` })
+      expect(text).toContain(`from_title="abc ${joined}"`)
+    })
+
+    test("strips variation selector supplement characters that could hide data", async () => {
+      const hidden = String.fromCodePoint(0xe0100, 0xe01ef)
+      const { text } = await send({ title: `a${hidden}b` })
+      expect(text).toContain('from_title="ab"')
+    })
+
+    test("treats a title made only of invisible characters as no title", async () => {
+      const invisible = String.fromCodePoint(0x202e, 0x200b, 0x0085, 0xe0100)
+      const { text } = await send({ title: invisible, agent: "build" })
+      expect(text).toContain(`<incoming_message from="session:${sender}">`)
     })
 
     test("treats a timestamped fallback title as no title", async () => {
       const { text } = await send({ title: "New session - 2026-11-29T03:21:38.382Z", agent: "build" })
+      expect(text).toContain(`<incoming_message from="session:${sender}">`)
+    })
+
+    test("treats a timestamped child fallback title as no title", async () => {
+      const { text } = await send({ title: "Child session - 2026-11-29T03:21:38.382Z", agent: "build" })
       expect(text).toContain(`<incoming_message from="session:${sender}">`)
     })
 
