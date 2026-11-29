@@ -22,10 +22,22 @@ const PeerInfo = Schema.Struct({
 })
 
 /**
+ * Peers are always resolved relative to an acting session: the peer set is that
+ * session's repo group plus sessions sharing its recently touched files, which
+ * cannot be computed from a location alone.
+ */
+const PeersQuery = Schema.Struct({
+  ...LocationQuery.fields,
+  sessionID: SessionID,
+}).annotate({ identifier: "CoworkPeersQuery" })
+
+/**
  * Co-work awareness + agent coordination (Alterspective port of the Flow Deck
  * round-14 feature). Advisory file claims, peer discovery, and the
- * yield/status/handoff coordination relay. All endpoints are location-scoped:
- * they operate on the repo of the requesting session/location.
+ * yield/status/handoff coordination relay. Claim/release/clashes are
+ * location-scoped: they operate on the repo of the requesting session/location.
+ * Peers is the exception - resolved purely from the acting session (see
+ * PeersQuery), matching what the agent tool reports.
  */
 export const makeCoworkGroup = <LocationId extends HttpApiMiddleware.AnyId, LocationService>(
   locationMiddleware: Context.Key<LocationId, LocationService>,
@@ -33,20 +45,22 @@ export const makeCoworkGroup = <LocationId extends HttpApiMiddleware.AnyId, Loca
   HttpApiGroup.make("server.cowork")
     .add(
       HttpApiEndpoint.get("cowork.peers", "/api/cowork/peers", {
-        query: LocationQuery,
+        query: PeersQuery,
         success: Location.response(
           Schema.Struct({
             repoKey: Schema.String,
             peers: Schema.Array(PeerInfo),
           }),
         ),
+        error: [SessionNotFoundError],
       })
         .annotateMerge(locationQueryOpenApi)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "cowork.peers",
             summary: "List co-working peers",
-            description: "Active sessions in the same repo as the requesting location.",
+            description:
+              "Peers of the acting session: its repo group plus sessions that touched the same files in-window. The acting session itself is never listed. Discovery is resolved purely from the acting session; the request's location scope does not enter the computation.",
           }),
         ),
     )

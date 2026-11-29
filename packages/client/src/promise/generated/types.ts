@@ -4240,7 +4240,10 @@ export type FormListInput = { readonly location?: { readonly directory?: string 
 
 export type FormListOutput = { location: LocationPublicRef; data: Array<FormInfo> }
 
-export type ServerCoworkPeersInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
+export type ServerCoworkPeersInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: string
+}
 
 export type ServerCoworkPeersOutput = {
   location: LocationPublicRef

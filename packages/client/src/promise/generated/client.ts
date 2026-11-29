@@ -2100,12 +2100,12 @@ export function make(options: ClientOptions) {
         ),
     },
     "server.cowork": {
-      peers: (input?: ServerCoworkPeersInput, requestOptions?: RequestOptions) =>
+      peers: (input: ServerCoworkPeersInput, requestOptions?: RequestOptions) =>
         request<ServerCoworkPeersOutput>(
           {
             method: "GET",
             path: `/api/cowork/peers`,
-            query: { location: input?.["location"] },
+            query: { location: input["location"], sessionID: input["sessionID"] },
             successStatus: 200,
             declaredStatuses: [400, 401, 404],
             empty: false,

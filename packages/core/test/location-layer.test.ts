@@ -544,7 +544,13 @@ describe("LocationServiceMap", () => {
           const blockedTools = blockedState.tools.map((tool) => tool.name)
           expect(
             blockedTools
-              .filter((name) => name !== "execute" && !name.startsWith("synapse_") && !name.startsWith("session_"))
+              .filter(
+                (name) =>
+                  name !== "execute" &&
+                  name !== "cowork" && // fork tool (Flow Deck port); not in the upstream list below
+                  !name.startsWith("synapse_") &&
+                  !name.startsWith("session_"),
+              )
               .sort(),
           ).toEqual([
             "edit",
@@ -568,7 +574,13 @@ describe("LocationServiceMap", () => {
           expect(blockedTools.includes("execute")).toBe(allowedTools.includes("execute"))
           expect(
             allowedTools
-              .filter((name) => name !== "execute" && !name.startsWith("synapse_") && !name.startsWith("session_"))
+              .filter(
+                (name) =>
+                  name !== "execute" &&
+                  name !== "cowork" && // fork tool (Flow Deck port); not in the upstream list below
+                  !name.startsWith("synapse_") &&
+                  !name.startsWith("session_"),
+              )
               .sort(),
           ).toEqual([
             "edit",

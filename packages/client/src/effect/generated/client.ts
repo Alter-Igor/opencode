@@ -1280,9 +1280,11 @@ const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInp
 
 const adaptGroupForm = (raw: RawClient["server.form"]) => ({ list: EndpointFormList(raw) })
 
-const EndpointServerCoworkPeers = (raw: RawClient["server.cowork"]) => (input?: ServerCoworkPeersInput) =>
+const EndpointServerCoworkPeers = (raw: RawClient["server.cowork"]) => (input: ServerCoworkPeersInput) =>
   preserveEffect<ServerCoworkPeersOutput>()(
-    raw["cowork.peers"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    raw["cowork.peers"]({ query: { location: input["location"], sessionID: input["sessionID"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
   )
 
 const EndpointServerCoworkClaim = (raw: RawClient["server.cowork"]) => (input: ServerCoworkClaimInput) =>
