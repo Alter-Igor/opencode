@@ -158,6 +158,23 @@ export interface DurableConsultBudget extends ConsultBudget {
   flush(): Promise<void>
 }
 
+/**
+ * Make room for one new session without ever forgetting a spent one: drop the
+ * first entry that still has permits left, and refuse when every entry is spent
+ * (a full table of unspent entries is the only evictable case). Shared by both
+ * budgets so they cannot drift on this rule - silently evicting a *spent*
+ * session would hand it a fresh limit. Map iteration is insertion-ordered, so
+ * the evicted entry is the oldest one that still has permits left.
+ */
+function evictOneUnspent<V>(used: Map<string, V>, countOf: (value: V) => number, max: number): boolean {
+  for (const [key, value] of used)
+    if (countOf(value) < max) {
+      used.delete(key)
+      return true
+    }
+  return false
+}
+
 export function createConsultBudget(max = SYNAPSE_CONSULT_MAX_PER_SESSION): ConsultBudget {
   const used = new Map<string, number>()
   return {
@@ -165,17 +182,8 @@ export function createConsultBudget(max = SYNAPSE_CONSULT_MAX_PER_SESSION): Cons
       const n = used.get(sessionID) ?? 0
       if (n >= max) return false
       if (!used.has(sessionID) && used.size >= SYNAPSE_CONSULT_BUDGET_SESSIONS) {
-        // Long-lived server: evict only sessions that still have takes left — a spent
-        // session is never forgotten, otherwise filling the map would reset its limit.
-        let evicted = false
-        for (const [key, count] of used)
-          if (count < max) {
-            used.delete(key)
-            evicted = true
-            break
-          }
         // Nothing evictable (all spent): fail closed rather than forget a limit.
-        if (!evicted) return false
+        if (!evictOneUnspent(used, (count) => count, max)) return false
       }
       used.set(sessionID, n + 1)
       return true
@@ -312,16 +320,7 @@ export async function createDurableConsultBudget(
       const count = entry?.count ?? 0
       if (count >= max) return false
       if (!entry && used.size >= SYNAPSE_CONSULT_BUDGET_SESSIONS) {
-        // Same rule as the in-memory budget: evict an unspent session before a
-        // spent one, so filling the table cannot hand a spent session a new limit.
-        let evicted = false
-        for (const [key, value] of used)
-          if (value.count < max) {
-            used.delete(key)
-            evicted = true
-            break
-          }
-        if (!evicted) return false
+        if (!evictOneUnspent(used, (value) => value.count, max)) return false
       }
       used.set(sessionID, { count: count + 1, at: Date.now() })
       persist()
