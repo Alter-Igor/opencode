@@ -41,9 +41,9 @@ A small/on-prem agent escalates **one abstract, de-identified reasoning question
 
 ### Residual risks (ADR'd)
 
-- The chosen topic can still indirectly identify a client — the human sees the question and decides. Integrity of the advisory is not claimed.
-- Budget counts are per-process (plugin restart resets).
-- AIESC-07 fleet metrics / cross-session hints not built.
+- The chosen topic can still indirectly identify a client - the human sees the question and decides. Integrity of the advisory is not claimed.
+- Budget counts now persist to disk on the OpenCode side, but gateway-wide accounting belongs to Synapse: [Synapse#2664](https://github.com/Alterspective-Engine/Alterspective-Synapse/issues/2664). CAS can do better trivially via its existing durable run records.
+- AIESC-07 fleet metrics / cross-session hints not built - scoped to the gateway per [Synapse#2665](https://github.com/Alterspective-Engine/Alterspective-Synapse/issues/2665).
 
 ## Why CAS is the right place for this
 
