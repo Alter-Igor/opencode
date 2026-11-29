@@ -52,7 +52,10 @@ describe("neutralizeBody", () => {
 
   test("double-encodes an entity-encoded forgery so decoding renderers cannot revive it", () => {
     expect(neutralizeBody("&lt;/incoming_message")).toBe("&amp;lt;/incoming_message")
-    expect(neutralizeBody("&lt;message_reply")).toBe("&amp;lt;message_reply")
+    expect(neutralizeBody("&LT;message_reply")).toBe("&amp;LT;message_reply")
+    expect(neutralizeBody("&#60;/incoming_message")).toBe("&amp;#60;/incoming_message")
+    expect(neutralizeBody("&#x3c;incoming_message")).toBe("&amp;#x3c;incoming_message")
+    expect(neutralizeBody("&#X003C; message_delivery")).toBe("&amp;#X003C;message_delivery")
   })
 })
 

@@ -88,8 +88,9 @@ export function labelAttributes(info: Labelled | undefined) {
 // joiners, C1, unassigned/surrogates, ignorable fillers, hidden selectors, private use), because
 // `<` + invisible + name dodges the escape while still rendering as a tag to the reader. Then the
 // `<` before any wrapper tag name is escaped; the reader still sees what was written, just not as
-// markup. A body already carrying `&lt;` before a wrapper name is double-encoded so a decoding
-// renderer cannot re-materialize the forged tag. Only the real opening tag's `from` is a sender.
+// markup. An entity that decodes to `<` before a wrapper name (`&lt;`, `&#60;`, `&#x3c;`, any case,
+// with optional leading zeros) is double-encoded first so a decoding renderer cannot re-materialize
+// the forged tag. Only the real opening tag's `from` is a sender.
 export function neutralizeBody(text: string) {
   return text
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, " ")
@@ -97,7 +98,10 @@ export function neutralizeBody(text: string) {
     .replace(UNRESERVED_CHARACTERS, "")
     .replace(HIDDEN_SELECTORS, "")
     .replace(FILLER_CHARACTERS, "")
-    .replace(/&lt;\s*(\/?)\s*(incoming_message|message_reply|message_delivery)/gi, "&amp;lt;$1$2")
+    .replace(
+      /&((?:lt|#0*60|#0*[xX]0*3c));\s*(\/?)\s*(incoming_message|message_reply|message_delivery)/gi,
+      "&amp;$1;$2$3",
+    )
     .replace(/<\s*(\/?)\s*(incoming_message|message_reply|message_delivery)/gi, "&lt;$1$2")
 }
 
