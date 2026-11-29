@@ -8,7 +8,7 @@ import { KV } from "./kv.js"
 import { Session } from "./session.js"
 import { SessionErrors } from "./session/error.js"
 import { FileSystem } from "./filesystem.js"
-import { escapeAttribute, labelAttributes } from "./tool/send_message_label.js"
+import { escapeAttribute, labelAttributes, singleLine } from "./tool/send_message_label.js"
 import { CoworkEvent } from "@opencode/schema/cowork-event"
 import { SessionID } from "@opencode/schema/session-id"
 
@@ -166,7 +166,10 @@ export function coordinationText(input: {
 }) {
   const marker = `COORDINATION [${input.kind}] from="session:${escapeAttribute(input.from)}"${labelAttributes(input.sender)}:`
   const text = `${marker} ${PROTOCOL[input.kind]}`
-  return input.note ? `${text} Note: ${input.note.slice(0, 500)}` : text
+  // The note folds to one line (issue #308): a raw note could mimic a second `COORDINATION`
+  // marker on its own line inside the same steer payload. Folding also drops a whitespace-only note.
+  const note = input.note ? singleLine(input.note).slice(0, 500) : ""
+  return note ? `${text} Note: ${note}` : text
 }
 
 const layer = Layer.effect(

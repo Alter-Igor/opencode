@@ -12,19 +12,44 @@ const FORMAT_CHARACTERS = new RegExp(`(?![${String.fromCodePoint(0x200c, 0x200d)
 // style selector, is outside this range and stays.
 const HIDDEN_SELECTORS = new RegExp(`[${String.fromCodePoint(0xe0100)}-${String.fromCodePoint(0xe01ef)}]`, "gu")
 
+// Unassigned code points (Cn: covers the noncharacters U+FFFE/U+FFFF, U+FDD0-U+FDEF, and U+2065)
+// and lone surrogates (Cs) can carry hidden data but never render text, so they go (issue #308).
+const UNRESERVED_CHARACTERS = /[\p{Cn}\p{Cs}]/gu
+
+// The remaining default-ignorable code points that Unicode still assigns: CGJ U+034F, the Hangul
+// fillers U+115F/U+1160/U+3164, the Mongolian free variation separators U+180B-U+180E, ZWSP
+// U+200B, and the BOM U+FEFF. Emoji variation selectors U+FE00-FE0F stay, matching the
+// ZWJ/ZWNJ exception above. Built from code points so no invisible character lands in this file.
+const FILLER_CHARACTERS = new RegExp(
+  `[${[0x034f, 0x115f, 0x1160, 0x180b, 0x180c, 0x180d, 0x180e, 0x200b, 0x3164, 0xfeff]
+    .map((code) => String.fromCodePoint(code))
+    .join("")}]`,
+  "gu",
+)
+
+// Fallback titles with millisecond or digit-count variants render like the real fallback label, so
+// they are not usable either. The shared policy in @opencode/util is exact; this catch-all runs on
+// the folded title, so padded and invisible-character-prefixed lookalikes fall to it too.
+const FALLBACK_LOOKALIKE = /^(New session|Child session) - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/
+
+const JOINERS = new RegExp(`[${String.fromCodePoint(0x200c, 0x200d)}]`, "g")
+
 // Escapes text for one double-quoted attribute. No clipping: use it for values that must stay whole.
 export function escapeAttribute(text: string) {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
 }
 
 // Fold free text to one line: controls become a space, invisible characters are dropped,
-// whitespace is collapsed. Nothing that survives can split the tag across lines.
-function singleLine(text: string) {
+// whitespace is collapsed. Nothing that survives can split the tag across lines. Exported for
+// other single-line guarantees (the cowork coordinate note, issue #308).
+export function singleLine(text: string) {
   return text
     // C0 controls, DEL and C1 controls (this includes U+0085).
     .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
     .replace(FORMAT_CHARACTERS, "")
     .replace(HIDDEN_SELECTORS, "")
+    .replace(UNRESERVED_CHARACTERS, "")
+    .replace(FILLER_CHARACTERS, "")
     .replace(/\s+/g, " ")
     .trim()
 }
@@ -38,20 +63,32 @@ export function attributeValue(text: string) {
 
 // ` from_title="..." from_agent="..."`. The title leads: with no usable title this returns an
 // empty string, so the tag stays exactly as it was before labels existed (issue #305).
-// A missing title or an old timestamped fallback title ("New session - 2026-...") is not usable.
+// A missing title, a timestamped fallback title or lookalike ("New session - 2026-..."), or one
+// that folds to nothing or only the preserved joiners is not usable.
 // `agent` is the agent id, the same value `agent:<id>` accepts.
 export function labelAttributes(info: Labelled | undefined) {
-  const title = info?.title && !isFallbackTitle(info.title) ? attributeValue(info.title) : ""
-  if (!title) return ""
+  const title = info?.title ? singleLine(info.title) : ""
+  if (!title || !title.replace(JOINERS, "") || isFallbackTitle(title) || FALLBACK_LOOKALIKE.test(title)) return ""
   const agent = info?.agent ? attributeValue(info.agent) : ""
-  return ` from_title="${title}"${agent ? ` from_agent="${agent}"` : ""}`
+  return ` from_title="${attributeValue(title)}"${agent ? ` from_agent="${agent}"` : ""}`
+}
+
+// Bodies are wrapped in tags, so tag-like text inside a body must not end the real tag early and
+// open a forged one (issue #308). The `<` before any wrapper tag name is escaped; the reader still
+// sees what was written, just not as markup. Only the real opening tag's `from` identifies a sender.
+// Control characters other than tab and newline go first so `<` + control + tag cannot dodge the
+// escape by hiding between them.
+export function neutralizeBody(text: string) {
+  return text
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, " ")
+    .replace(/<\s*(\/?)\s*(incoming_message|message_reply|message_delivery)/gi, "&lt;$1$2")
 }
 
 // The opening tag the receiver reads. Every value that came from a model or a person is escaped,
 // so none of them can add an attribute of its own (such as a forged `from_title`).
 export function incomingOpenTag(from: string, sender: Labelled | undefined, correlationId?: string) {
-  // The id is caller-written, so it gets the same single-line folding as the labels
-  // (no clip: the id must stay whole to match); one that folds away is omitted.
+  // The schema bounds the id to a 128-char token set, so folding is a no-op for accepted values;
+  // it stays so a bypassed schema still cannot split the tag line, and an id that folds away is omitted.
   const correlation = correlationId ? singleLine(correlationId) : ""
   return `<incoming_message from="${escapeAttribute(from)}"${labelAttributes(sender)}${correlation ? ` correlation_id="${escapeAttribute(correlation)}"` : ""}>`
 }
