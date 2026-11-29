@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import {
   SYNAPSE_CONSULT_MAX_QUESTION_CHARS,
   SYNAPSE_CONSULT_REFUSAL_LOCAL_ONLY,
@@ -11,10 +14,13 @@ import {
   consultSanitize,
   consultScrub,
   createConsultBudget,
+  createDurableConsultBudget,
+  fileConsultBudgetStore,
   runSynapseConsult,
   synapseConsultBody,
   validConsultModel,
   type SynapseConsultDeps,
+  type ConsultBudgetStore,
 } from "../../src/plugin/synapse-consult"
 
 function deps(over: Partial<SynapseConsultDeps> = {}): SynapseConsultDeps {
@@ -107,13 +113,207 @@ describe("validConsultModel", () => {
 })
 
 describe("createConsultBudget", () => {
-  test("caps at max per session and tracks used", () => {
+  test("caps at max per session and tracks used", async () => {
     const budget = createConsultBudget(2)
-    expect(budget.take("s1")).toBe(true)
-    expect(budget.take("s1")).toBe(true)
-    expect(budget.take("s1")).toBe(false)
-    expect(budget.used("s1")).toBe(2)
-    expect(budget.take("s2")).toBe(true)
+    expect(await budget.take("s1")).toBe(true)
+    expect(await budget.take("s1")).toBe(true)
+    expect(await budget.take("s1")).toBe(false)
+    expect(await budget.used("s1")).toBe(2)
+    expect(await budget.take("s2")).toBe(true)
+  })
+})
+
+// The in-process stand-in for the machine-wide Flock: same exclusivity, one
+// process. Two budget objects sharing this lock and this store behave exactly
+// like a TUI and a `serve` sharing the machine lock and the ledger file.
+function makeSerialLock() {
+  let tail: Promise<unknown> = Promise.resolve()
+  return <T>(run: () => Promise<T>): Promise<T> => {
+    const result = tail.then(run)
+    tail = result.catch(() => {})
+    return result
+  }
+}
+
+describe("createDurableConsultBudget", () => {
+  test("survives a restart: count and cap carry across instances", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "consult-budget-"))
+    try {
+      const store = fileConsultBudgetStore(path.join(dir, "budget.json"))
+      const lock = makeSerialLock()
+      const first = createDurableConsultBudget({ store, lock, max: 2 })
+      expect(await first.take("s1")).toBe(true)
+      expect(await first.take("s1")).toBe(true)
+      expect(await first.take("s1")).toBe(false)
+      // A fresh process/plugin reads the same file and sees the spent budget.
+      const second = createDurableConsultBudget({ store, lock, max: 2 })
+      expect(await second.used("s1")).toBe(2)
+      expect(await second.take("s1")).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("two processes on one ledger cannot exceed the cap (the over-grant regression)", async () => {
+    // Guards the defect the hydrate-once design shipped with: each instance
+    // kept its own count, so six takes came out of a five-permit budget.
+    // The file is now the authority under the lock: the sixth take finds the
+    // fifth already recorded, whoever wrote it.
+    const dir = await mkdtemp(path.join(tmpdir(), "consult-budget-"))
+    try {
+      const store = fileConsultBudgetStore(path.join(dir, "budget.json"))
+      const lock = makeSerialLock()
+      const a = createDurableConsultBudget({ store, lock, max: 5 })
+      const b = createDurableConsultBudget({ store, lock, max: 5 })
+      const grants: boolean[] = []
+      for (let round = 0; round < 3; round++)
+        grants.push(...(await Promise.all([a.take("s1"), b.take("s1")])))
+      expect(grants.filter(Boolean).length).toBe(5)
+      expect(await a.used("s1")).toBe(5)
+      expect(await b.used("s1")).toBe(5)
+      expect(await b.take("s1")).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("corrupt ledger fails closed, is audited, and is quarantined for forensics", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "consult-budget-"))
+    try {
+      const file = path.join(dir, "budget.json")
+      await writeFile(file, "not json{{")
+      const audited: Array<{ event: string; code?: string }> = []
+      const budget = createDurableConsultBudget({
+        store: fileConsultBudgetStore(file),
+        lock: makeSerialLock(),
+        max: 5,
+        onAudit: (event, _sessionID, code) => audited.push({ event, code }),
+      })
+      expect(await budget.take("s1")).toBe(false)
+      expect(audited.some((a) => a.event === "BUDGET_STORE_CORRUPT")).toBe(true)
+      // Corrupt bytes moved aside, not laundered: the real file is gone and a
+      // quarantine sibling holds them.
+      const names = await readdir(dir)
+      expect(names).not.toContain("budget.json")
+      expect(names.some((n) => n.startsWith("budget.json.corrupt-"))).toBe(true)
+      // The quarantined ledger is legitimately missing, so the flow starts
+      // fresh - a corruption costs the attempts it poisoned, then a human
+      // reading the audit line, not a permanent block.
+      expect(await budget.take("s1")).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("corrupt ledger: the pre-check read fails closed and quarantines too (no deadlock)", async () => {
+    // runSynapseConsult checks used() BEFORE the take; if only the take could
+    // quarantine, a corrupt file would block forever and stop being audited.
+    const dir = await mkdtemp(path.join(tmpdir(), "consult-budget-"))
+    try {
+      const file = path.join(dir, "budget.json")
+      await writeFile(file, "not json{{")
+      const audited: Array<{ event: string }> = []
+      const budget = createDurableConsultBudget({
+        store: fileConsultBudgetStore(file),
+        lock: makeSerialLock(),
+        max: 5,
+        onAudit: (event) => audited.push({ event }),
+      })
+      expect(await budget.used("s1")).toBe(5)
+      expect(audited.some((a) => a.event === "BUDGET_STORE_CORRUPT")).toBe(true)
+      const names = await readdir(dir)
+      expect(names.some((n) => n.startsWith("budget.json.corrupt-"))).toBe(true)
+      expect(await budget.used("s1")).toBe(0)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("a hostile count reads as fully spent and blocks the take", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "consult-budget-"))
+    try {
+      const file = path.join(dir, "budget.json")
+      await writeFile(file, JSON.stringify({ s1: { count: -1, at: Date.now() } }))
+      const budget = createDurableConsultBudget({
+        store: fileConsultBudgetStore(file),
+        lock: makeSerialLock(),
+        max: 5,
+      })
+      expect(await budget.used("s1")).toBe(5)
+      expect(await budget.take("s1")).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("a non-numeric count poisons the whole read: corrupt, not reset", async () => {
+    // A tampered {count:"3"} must not read as absent (= unspent). Type-wrong
+    // entries make the whole ledger corrupt; value-hostile numbers stay and
+    // are failed closed per-entry (the test above).
+    const dir = await mkdtemp(path.join(tmpdir(), "consult-budget-"))
+    try {
+      const file = path.join(dir, "budget.json")
+      await writeFile(
+        file,
+        JSON.stringify({ s_ok: { count: 1, at: Date.now() }, s_bad: { count: "3", at: Date.now() } }),
+      )
+      const budget = createDurableConsultBudget({ store: fileConsultBudgetStore(file), lock: makeSerialLock(), max: 5 })
+      expect(await budget.take("s_ok")).toBe(false)
+      const names = await readdir(dir)
+      expect(names.some((n) => n.startsWith("budget.json.corrupt-"))).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("a save that does not land refuses the take: no permit without its record", async () => {
+    const audited: Array<{ event: string; code?: string }> = []
+    const failing: ConsultBudgetStore = {
+      load: async () => ({ status: "ok", entries: { s1: { count: 2, at: Date.now() } } }),
+      save: async () => {
+        throw new Error("disk gone")
+      },
+      quarantine: async () => {},
+    }
+    const budget = createDurableConsultBudget({
+      store: failing,
+      lock: makeSerialLock(),
+      max: 3,
+      onAudit: (event, _sessionID, code) => audited.push({ event, code }),
+    })
+    expect(await budget.used("s1")).toBe(2)
+    expect(await budget.take("s1")).toBe(false)
+    expect(audited.some((a) => a.event === "BUDGET_WRITE_FAILED" && a.code === "Error")).toBe(true)
+  })
+
+  test("a lock that never completes refuses with BUDGET_LOCK_TIMEOUT", async () => {
+    const audited: Array<{ event: string }> = []
+    const budget = createDurableConsultBudget({
+      store: { load: async () => ({ status: "missing" as const }), save: async () => {}, quarantine: async () => {} },
+      lock: () => Promise.reject(new Error("flock timeout")),
+      max: 5,
+      onAudit: (event) => audited.push({ event }),
+    })
+    expect(await budget.take("s1")).toBe(false)
+    expect(audited.some((a) => a.event === "BUDGET_LOCK_TIMEOUT")).toBe(true)
+  })
+
+  test("a window-expired session gets a fresh window and stale records are pruned on write", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "consult-budget-"))
+    try {
+      const file = path.join(dir, "budget.json")
+      const stale = Date.now() - 8 * 24 * 60 * 60 * 1000
+      await writeFile(file, JSON.stringify({ s_old: { count: 5, at: stale }, s_new: { count: 1, at: Date.now() } }))
+      const budget = createDurableConsultBudget({ store: fileConsultBudgetStore(file), lock: makeSerialLock(), max: 5 })
+      expect(await budget.used("s_old")).toBe(0)
+      expect(await budget.used("s_new")).toBe(1)
+      expect(await budget.take("s_new")).toBe(true)
+      const raw = JSON.parse(await readFile(file, "utf8")) as Record<string, { count: number }>
+      expect(raw.s_old).toBeUndefined()
+      expect(raw.s_new.count).toBe(2)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 
@@ -194,7 +394,7 @@ describe("runSynapseConsult", () => {
     try {
       expect(await runSynapseConsult({ question: "abstract idempotency question" }, d)).toContain("not approved")
       expect(sent).toBe(false)
-      expect(budget.used("ses_test")).toBe(0)
+      expect(await budget.used("ses_test")).toBe(0)
       expect(loggedOf(d).some((e) => e.type === "CONSULT_BLOCKED" && e.details.reason === "ask-denied")).toBe(true)
     } finally {
       globalThis.fetch = prevFetch
@@ -227,7 +427,7 @@ describe("runSynapseConsult", () => {
   })
 
   test("budget spent blocks an approved attempt at the wire boundary", async () => {
-    const d = deps({ budget: { take: () => false, used: () => 5 } })
+    const d = deps({ budget: { take: async () => false, used: async () => 5 } })
     expect(await runSynapseConsult({ question: "clean abstract question about idempotency" }, d)).toContain("budget spent")
   })
 
@@ -257,19 +457,20 @@ describe("runSynapseConsult hardening (post frontier review)", () => {
 
   test("budget exhausted blocks BEFORE the ask gate (never prompt for a blocked attempt)", async () => {
     let asked = false
-    const d = deps({ budget: { take: () => false, used: () => 5 }, ask: async () => { asked = true } })
+    const d = deps({ budget: { take: async () => false, used: async () => 5 }, ask: async () => { asked = true } })
     expect(await runSynapseConsult({ question: "abstract idempotency question" }, d)).toContain("budget spent")
     expect(asked).toBe(false)
   })
 
-  test("spent sessions are never forgotten by budget eviction", () => {
+  test("spent sessions are never forgotten by budget eviction", async () => {
     const budget = createConsultBudget(1)
-    expect(budget.take("victim")).toBe(true)
-    // Fill the map past the session cap; nothing evictable exists (all at max), so the
-    // victim's limit must survive and new sessions fail closed.
-    for (let i = 0; i < 600; i++) budget.take(`filler-${i}`)
-    expect(budget.take("victim")).toBe(false)
-    expect(budget.take("newcomer")).toBe(false)
+    expect(await budget.take("victim")).toBe(true)
+    // Fill the map past the session cap: nothing has expired, and spent or live
+    // entries are never evictable, so the victim's limit must survive and new
+    // sessions fail closed.
+    for (let i = 0; i < 600; i++) await budget.take(`filler-${i}`)
+    expect(await budget.take("victim")).toBe(false)
+    expect(await budget.take("newcomer")).toBe(false)
   })
 
   test("model outside the loaded catalog is refused (no unchecked outbound channel)", async () => {

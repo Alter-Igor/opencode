@@ -47,12 +47,13 @@ import {
   visionImageDir,
 } from "./synapse-vision"
 import {
+  SYNAPSE_CONSULT_BUDGET_LOCK_TIMEOUT_MS,
   SYNAPSE_CONSULT_MODEL,
   SYNAPSE_CONSULT_MAX_QUESTION_CHARS,
   consultEnabled,
   consultGitTripwires,
   consultRegistrationAllowed,
-  createConsultBudget,
+  createDurableConsultBudget,
   runSynapseConsult,
 } from "./synapse-consult"
 
@@ -1048,8 +1049,27 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
   const audience = options?.audience || SYNAPSE_AUDIENCE
   const userAgent = `opencode/${InstallationVersion}`
   const privacyTier = options?.privacyTier ?? forcedPrivacyTier()
-  // synapse_consult: per-plugin-instance budget so one runaway session cannot spam escalations.
-  const consultBudget = createConsultBudget()
+  // synapse_consult: per-session budget so one runaway session cannot spam
+  // escalations. A take is a transaction on a durable ledger, serialised by a
+  // machine-wide Flock (the same primitive as the refresh lock, #75): neither a
+  // restart (AIESC-03) nor a second process can hand out fresh permits. The
+  // human ask-gate is unchanged and still guards every single call, so this
+  // counter is rate limiting and audit fidelity, not the guard.
+  const consultBudget = createDurableConsultBudget({
+    lock: (run) => Flock.withLock("synapse-consult-budget", run, { timeoutMs: SYNAPSE_CONSULT_BUDGET_LOCK_TIMEOUT_MS }),
+    onAudit: (event, sessionID, code) =>
+      // Audit the failure, never the payload: the event and the error name say
+      // the ledger is corrupt or unwritable without carrying a path or user
+      // text into the log.
+      sessionObserver.logDiagnostic(
+        {
+          timestamp: new Date().toISOString(),
+          type: "ESCALATION",
+          details: { event, sessionID, code, decidedBy: "store" },
+        },
+        input.directory,
+      ),
+  })
   // A forced non-cloud-ok tier or a switched-off feature removes the tool entirely (see
   // consultRegistrationAllowed): a session that can never escalate must not see an
   // invitation to try, and the guard plugin (internal.ts, guarded) keeps the ask

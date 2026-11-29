@@ -15,8 +15,11 @@ export * as SynapseConsult from "./synapse-consult.js"
 
 import { redactSecrets } from "./secret-redaction"
 import { execFile } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
+import fs from "node:fs/promises"
+import path from "node:path"
 import { promisify } from "node:util"
+import { Global } from "@opencode/util/global"
 
 const runExec = promisify(execFile)
 
@@ -28,6 +31,8 @@ export const SYNAPSE_CONSULT_MAX_PER_SESSION = 5
 const SYNAPSE_CONSULT_TIMEOUT_MS = 90_000
 const SYNAPSE_CONSULT_MAX_TOKENS = 2000
 const SYNAPSE_CONSULT_BUDGET_SESSIONS = 500
+/** A budget take is a short file transaction; a lock held longer than this is stuck, not busy. */
+export const SYNAPSE_CONSULT_BUDGET_LOCK_TIMEOUT_MS = 10_000
 
 export type ConsultQualityTier = "economy" | "balanced" | "premium"
 // AIESC-01: a plugin must not silently default its agent to premium; balanced matches the
@@ -145,34 +150,290 @@ export function consultQuestionHash(sessionID: string, text: string): string {
 }
 
 export interface ConsultBudget {
-  take(sessionID: string): boolean
-  used(sessionID: string): number
+  /**
+   * Reserve one permit for a session. The durable budget returns true only
+   * after the spend is recorded (write-then-permit), so a granted permit means
+   * the cap got tighter everywhere, not just here.
+   */
+  take(sessionID: string): Promise<boolean>
+  /**
+   * Spend as seen now, for the pre-prompt refusal (AIESC-03). The durable
+   * budget reads the authoritative store; an unreadable ledger reads as spent.
+   */
+  used(sessionID: string): Promise<number>
+}
+
+/**
+ * Rolling activity window, shared by both budgets: a session that has not
+ * consulted within the window starts a new window on its next consult. The
+ * rule is identical whether the process restarted or not - the window lives
+ * in the ledger, not in process memory. AIESC-03 caps per-session escalation
+ * frequency; a session idle for a week is a new task, and every consult still
+ * passes its own human gate.
+ */
+const CONSULT_BUDGET_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * How many permits an entry currently claims. A malformed or hostile record
+ * counts as fully spent (fail closed: only a trusted record may ever grant a
+ * permit); an entry outside the window is a fresh window; a future timestamp
+ * keeps its recorded spend.
+ */
+function spentCount(entry: ConsultBudgetEntry | undefined, now: number, max: number): number {
+  if (!entry) return 0
+  if (!Number.isSafeInteger(entry.count) || entry.count < 0 || !Number.isFinite(entry.at)) return max
+  if (now - entry.at > CONSULT_BUDGET_WINDOW_MS) return 0
+  return Math.min(entry.count, max)
+}
+
+/**
+ * Make room by dropping one entry whose window has ALREADY EXPIRED - dropping
+ * an expired record is exactly what deciding fresh would do anyway, so nothing
+ * a live or spent session paid for is ever forgotten (forgetting would silently
+ * hand it a fresh cap, the defect the earlier "evict an unspent entry" rule
+ * had). An untrustworthy record (non-finite timestamp) is never evictable:
+ * eviction would launder tampering into a fresh allowance. When nothing can be
+ * dropped the caller fails closed. Shared by both budgets so they cannot drift.
+ */
+function evictExpiredOne(used: Map<string, ConsultBudgetEntry>, now: number): boolean {
+  for (const [key, entry] of used)
+    if (Number.isFinite(entry.at) && now - entry.at > CONSULT_BUDGET_WINDOW_MS) {
+      used.delete(key)
+      return true
+    }
+  return false
 }
 
 export function createConsultBudget(max = SYNAPSE_CONSULT_MAX_PER_SESSION): ConsultBudget {
-  const used = new Map<string, number>()
+  const used = new Map<string, ConsultBudgetEntry>()
   return {
-    take: (sessionID) => {
-      const n = used.get(sessionID) ?? 0
-      if (n >= max) return false
+    take: async (sessionID) => {
+      const now = Date.now()
+      const count = spentCount(used.get(sessionID), now, max)
+      if (count >= max) return false
       if (!used.has(sessionID) && used.size >= SYNAPSE_CONSULT_BUDGET_SESSIONS) {
-        // Long-lived server: evict only sessions that still have takes left — a spent
-        // session is never forgotten, otherwise filling the map would reset its limit.
-        let evicted = false
-        for (const [key, count] of used)
-          if (count < max) {
-            used.delete(key)
-            evicted = true
-            break
-          }
-        // Nothing evictable (all spent): fail closed rather than forget a limit.
-        if (!evicted) return false
+        // Nothing expired means every table slot guards a real spend: refuse
+        // rather than forget one. 500 distinct consulting sessions inside one
+        // window on one machine is the ceiling this fail-closed implies.
+        if (!evictExpiredOne(used, now)) return false
       }
-      used.set(sessionID, n + 1)
+      used.set(sessionID, { count: count + 1, at: now })
       return true
     },
-    used: (sessionID) => used.get(sessionID) ?? 0,
+    used: async (sessionID) => spentCount(used.get(sessionID), Date.now(), max),
   }
+}
+
+/** One session's durable spend: permits used, and when it last consulted. */
+export interface ConsultBudgetEntry {
+  count: number
+  at: number
+}
+
+/**
+ * Reading the ledger is a three-way outcome, not a value with a fallback.
+ * `corrupt` is a first-class state on purpose: a caller may treat missing as
+ * "nothing spent" but must never treat unreadable bytes as "nothing spent" -
+ * that fallback was the over-grant bug this type makes unrepresentable.
+ */
+export type ConsultBudgetLoad =
+  | { status: "missing" }
+  | { status: "ok"; entries: Record<string, ConsultBudgetEntry> }
+  | { status: "corrupt"; error: string }
+
+export interface ConsultBudgetStore {
+  load(): Promise<ConsultBudgetLoad>
+  /** Replaces the whole ledger atomically. No merging: the writer holds the lock. */
+  save(entries: Record<string, ConsultBudgetEntry>): Promise<void>
+  /** Move a corrupt ledger aside: keeps bytes for forensics, stops it poisoning decisions. */
+  quarantine(): Promise<void>
+}
+
+/**
+ * JSON file store beside `synapse-models.json`, written only under the budget
+ * lock, so `save` is a plain atomic replace of the caller's snapshot - the
+ * earlier merge-on-read was how two processes could each see the other's
+ * missing increment and both count it as their own first. Unparseable or
+ * unreadable content is reported as corrupt, never silently read as empty.
+ */
+export function fileConsultBudgetStore(
+  file: string = path.join(Global.Path.state, "synapse-consult-budget.json"),
+): ConsultBudgetStore {
+  return {
+    load: async () => {
+      let raw: string
+      try {
+        raw = await fs.readFile(file, "utf8")
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" }
+        // EACCES, EISDIR, anything: an unknown state is corrupt, not empty.
+        return { status: "corrupt", error: error instanceof Error ? error.name : "unreadable" }
+      }
+      let data: unknown
+      try {
+        data = JSON.parse(raw)
+      } catch {
+        return { status: "corrupt", error: "parse" }
+      }
+      if (typeof data !== "object" || data === null || Array.isArray(data))
+        return { status: "corrupt", error: "shape" }
+      const entries: Record<string, ConsultBudgetEntry> = {}
+      for (const [sessionID, entry] of Object.entries(data)) {
+        // The writer only ever writes numeric count/at, so a wrong TYPE is
+        // tampering or foreign bytes. Silently dropping such an entry would
+        // read its session as unspent - the lenient direction this store
+        // exists to close - so the whole ledger reads corrupt. A wrong VALUE
+        // (negative, float, NaN) of the right type stays in the read and is
+        // failed closed per-entry by spentCount.
+        if (typeof entry !== "object" || entry === null) return { status: "corrupt", error: "entry-shape" }
+        const { count, at } = entry as Partial<ConsultBudgetEntry>
+        if (typeof count !== "number" || typeof at !== "number") return { status: "corrupt", error: "entry-type" }
+        entries[sessionID] = { count, at }
+      }
+      return { status: "ok", entries }
+    },
+    save: async (snapshot) => {
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      // Temp + fsync + rename: without the sync, ext4-style ordering can make
+      // the renamed file visible while still empty. The pid plus a random
+      // suffix keeps two same-process writers (or a retried save) from
+      // colliding on one temp name.
+      const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+      await fs.writeFile(temp, JSON.stringify(snapshot))
+      const handle = await fs.open(temp, "r+")
+      try {
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+      await fs.rename(temp, file)
+      // Best-effort directory fsync so the rename itself is durable after a
+      // power loss. Windows rejects opening a directory, hence the swallow.
+      try {
+        const dir = await fs.open(path.dirname(file), "r")
+        try {
+          await dir.sync()
+        } finally {
+          await dir.close()
+        }
+      } catch {}
+    },
+    quarantine: async () => {
+      const stamp = `${Date.now()}-${randomBytes(3).toString("hex")}`
+      try {
+        await fs.rename(file, `${file}.corrupt-${stamp}`)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      }
+    },
+  }
+}
+
+/**
+ * Durable, cross-process consult budget. The file is the authority and `take`
+ * is a transaction under an exclusive lock: reload, check, persist, and only
+ * then grant. A restart therefore cannot hand out fresh permits (the client
+ * half of AIESC-03, whose "durable counters" clause otherwise stays gateway
+ * future work - Alterspective-Synapse#2664), and neither can a second process:
+ * a TUI and a `serve` serialise through the same machine-wide lock, the same
+ * `Flock` primitive the Synapse refresh lock uses (#75).
+ *
+ * Fail-closed everywhere the ledger is doubtful: corrupt bytes refuse the take
+ * and are quarantined aside for forensics rather than read as fresh; a save
+ * that does not land refuses the take (no fail-open permit without its record);
+ * a lock that never resolves refuses on timeout. Every consult still needs its
+ * own human approval - this ledger is rate limiting and audit accuracy, never
+ * the privacy guard.
+ *
+ * A take also prunes window-expired records as it writes, so the file stays
+ * bounded in normal operation; hostile records are kept and keep their session
+ * blocked, which is the fail-closed side of tampering.
+ */
+export function createDurableConsultBudget(options: {
+  /** Serialises one take transaction; machine-wide in production, in-process in tests. */
+  lock: <T>(run: () => Promise<T>) => Promise<T>
+  store?: ConsultBudgetStore
+  max?: number
+  /** Audit sink: event name, session, error NAME only - never paths, text, or bodies. */
+  onAudit?: (event: string, sessionID: string, code?: string) => void
+}): ConsultBudget {
+  const store = options.store ?? fileConsultBudgetStore()
+  const max = options.max ?? SYNAPSE_CONSULT_MAX_PER_SESSION
+  const audit = (event: string, sessionID: string, code?: string) => options.onAudit?.(event, sessionID, code)
+  return {
+    take: async (sessionID) => {
+      let granted: boolean
+      try {
+        granted = await options.lock(() => takeTransaction(store, max, sessionID, audit))
+      } catch (error) {
+        // The transaction never throws for expected reasons, so a rejection
+        // here is the lock itself (timeout or failure): cannot check the
+        // ledger atomically, so do not assume it has room.
+        audit("BUDGET_LOCK_TIMEOUT", sessionID, error instanceof Error ? error.name : "unknown")
+        return false
+      }
+      return granted
+    },
+    used: async (sessionID) => {
+      // The pre-check read is lock-free on purpose: it only decides whether to
+      // prompt a human. The authoritative decision is the locked take.
+      const loaded = await store.load()
+      if (loaded.status === "corrupt") {
+        // Fail closed for this attempt AND clear the poison the way a locked
+        // take would: refusing without quarantine would deadlock, because the
+        // flow never reaches the take that clears it. A quarantine racing a
+        // healthy concurrent write moves aside at worst a ledger corruption
+        // already invalidated; the audit line records the event either way.
+        audit("BUDGET_STORE_CORRUPT", sessionID, loaded.error)
+        await store.quarantine().catch(() => {})
+        return max
+      }
+      if (loaded.status === "missing") return 0
+      return spentCount(loaded.entries[sessionID], Date.now(), max)
+    },
+  }
+}
+
+async function takeTransaction(
+  store: ConsultBudgetStore,
+  max: number,
+  sessionID: string,
+  audit: (event: string, sessionID: string, code?: string) => void,
+): Promise<boolean> {
+  const loaded = await store.load()
+  if (loaded.status === "corrupt") {
+    // Refuse AND quarantine: reusing corrupt bytes as fresh would launder the
+    // evidence; leaving it in place would refuse identically forever, so the
+    // rename lets a healthy file be written fresh on the next take.
+    audit("BUDGET_STORE_CORRUPT", sessionID, loaded.error)
+    await store.quarantine().catch(() => {})
+    return false
+  }
+  const now = Date.now()
+  // Window-expired records drop going in - deciding fresh is exactly what
+  // they would get anyway. Everything else stays, including records spentCount
+  // refuses to trust: keeping is the fail-closed side.
+  const table = new Map<string, ConsultBudgetEntry>()
+  if (loaded.status === "ok")
+    for (const [key, entry] of Object.entries(loaded.entries))
+      if (!(Number.isFinite(entry.at) && now - entry.at > CONSULT_BUDGET_WINDOW_MS)) table.set(key, entry)
+  const count = spentCount(table.get(sessionID), now, max)
+  if (count >= max) return false
+  if (!table.has(sessionID) && table.size >= SYNAPSE_CONSULT_BUDGET_SESSIONS) {
+    // Nothing expired means every slot guards a real spend: refuse rather than
+    // forget one. 500 distinct consulting sessions inside one window is the
+    // ceiling this fail-closed implies.
+    if (!evictExpiredOne(table, now)) return false
+  }
+  table.set(sessionID, { count: count + 1, at: now })
+  try {
+    await store.save(Object.fromEntries(table))
+  } catch (error) {
+    // The spend did not become durable, so it does not become a permit.
+    audit("BUDGET_WRITE_FAILED", sessionID, error instanceof Error ? error.name : "unknown")
+    return false
+  }
+  return true
 }
 
 const CONSULT_SYSTEM_PROMPT = `You are a consulting expert advising a smaller AI coding agent on ONE abstract question. Assume the question is all the context you get: you cannot see the agent's session, files, data, or repository, and asking for them is pointless. Answer in at most 400 words: the core principle, how to apply it, the common failure modes, and a short recommendation. If the question is under-specified, say what missing information would change the answer and still answer best-practice. Never request file contents, credentials, or identifying details.`
@@ -353,7 +614,7 @@ export async function runSynapseConsult(request: SynapseConsultFlow, deps: Synap
     return `synapse_consult model "${model}" is not in the configured Synapse model catalog. Omit model to use gateway routing (${SYNAPSE_CONSULT_MODEL}).`
   }
   // Budget first (AIESC-03): never prompt a human for an attempt that is already blocked.
-  if (deps.budget.used(deps.sessionID) >= SYNAPSE_CONSULT_MAX_PER_SESSION) {
+  if ((await deps.budget.used(deps.sessionID)) >= SYNAPSE_CONSULT_MAX_PER_SESSION) {
     audit("CONSULT_BLOCKED", { reason: "budget" })
     return SYNAPSE_CONSULT_REFUSAL_BUDGET
   }
@@ -392,8 +653,10 @@ export async function runSynapseConsult(request: SynapseConsultFlow, deps: Synap
     audit("CONSULT_BLOCKED", { reason: "ask-denied", hash: hash.slice(0, 16) })
     return "synapse_consult was not approved; nothing was sent."
   }
-  // Spend the take only on an APPROVED attempt; the pre-check above makes a race here rare.
-  if (!deps.budget.take(deps.sessionID)) {
+  // Spend the take only on an APPROVED attempt. The durable budget re-reads the
+  // ledger under its lock, so even if this process' pre-check raced, an
+  // over-grant cannot come out of the transaction.
+  if (!(await deps.budget.take(deps.sessionID))) {
     audit("CONSULT_BLOCKED", { reason: "budget", hash: hash.slice(0, 16) })
     return SYNAPSE_CONSULT_REFUSAL_BUDGET
   }

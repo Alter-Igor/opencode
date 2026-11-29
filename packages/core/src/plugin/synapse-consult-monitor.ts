@@ -17,6 +17,11 @@ import type { DiagnosticLogEntry } from "./observer"
 
 const consultEvents = new Set(["CONSULT_ASKED", "CONSULT_ANSWERED", "CONSULT_BLOCKED", "CONSULT_REJECTED", "CONSULT_ERROR"])
 
+// Store-side audit lines from the durable consult budget (synapse-consult.ts). They carry
+// an event, a session, and an error NAME only - never a path, question text, or body.
+const consultBudgetEvents = new Set(["BUDGET_WRITE_FAILED", "BUDGET_STORE_CORRUPT", "BUDGET_LOCK_TIMEOUT"])
+for (const event of consultBudgetEvents) consultEvents.add(event)
+
 // The writer's fixed vocabularies (synapse-consult.ts ConsultRejectCode, block reasons,
 // quality tiers). The reader accepts ONLY these as map keys: a tampered or foreign log
 // line can then neither blow up the stat maps nor reach an assignment like
@@ -51,6 +56,8 @@ export interface ConsultStats {
   blocked: number
   rejected: number
   errors: number
+  /** Refusals caused by the ledger itself (corrupt, unwritable, lock timeout). */
+  budgetIssues: number
   rejectedByCode: Record<string, number>
   blockedByReason: Record<string, number>
   tiersRequested: Record<string, number>
@@ -94,11 +101,16 @@ export function consultStats(events: readonly ConsultEvent[]): ConsultStats {
     blocked: 0,
     rejected: 0,
     errors: 0,
+    budgetIssues: 0,
     rejectedByCode: {},
     blockedByReason: {},
     tiersRequested: {},
   }
   for (const e of events) {
+    if (consultBudgetEvents.has(e.type)) {
+      stats.budgetIssues++
+      continue
+    }
     if (e.type === "CONSULT_ASKED") {
       stats.asked++
       if (e.qualityTier) stats.tiersRequested[e.qualityTier] = (stats.tiersRequested[e.qualityTier] ?? 0) + 1
@@ -131,8 +143,9 @@ export function consultRecent(
 export type ConsultHealth = "healthy" | "no-traffic" | "watch" | "poor"
 export function consultHealth(events: readonly ConsultEvent[]): ConsultHealth {
   const s = consultStats(events)
-  if (s.asked === 0 && s.rejected === 0 && s.blocked === 0) return "no-traffic"
-  const problems = s.rejected + s.blocked + s.errors
+  // A broken ledger is traffic and a health signal even with no consults at all.
+  if (s.asked === 0 && s.rejected === 0 && s.blocked === 0 && s.budgetIssues === 0) return "no-traffic"
+  const problems = s.rejected + s.blocked + s.errors + s.budgetIssues
   if (s.answered === 0 && problems > 0) return "poor"
   if (problems > s.answered) return "watch"
   return "healthy"
