@@ -181,7 +181,10 @@ const CONSULT_SYSTEM_PROMPT = `You are a consulting expert advising a smaller AI
 // frame; AIESC-01: the quality tier is declared explicitly, never inferred here.
 export function synapseConsultBody(input: { question: string; model?: string }) {
   return {
-    model: validConsultModel(input.model) ? input.model! : SYNAPSE_CONSULT_MODEL,
+    // An omitted model must fall back to `auto`: validConsultModel(undefined) is true and a
+    // bare `input.model!` would serialise to no `model` key at all, which the gateway
+    // rejects with 400 `model: Required` (found by the live web-portal smoke test).
+    model: input.model && validConsultModel(input.model) ? input.model : SYNAPSE_CONSULT_MODEL,
     messages: [
       { role: "system" as const, content: CONSULT_SYSTEM_PROMPT },
       { role: "user" as const, content: input.question },

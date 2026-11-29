@@ -340,6 +340,13 @@ describe("synapseConsultBody", () => {
     expect(body.messages[1].content).toBe("q?")
     expect(synapseConsultBody({ question: "q", model: "glm-5.3" }).model).toBe("glm-5.3")
   })
+
+  test("omitted model explicitly serialises to auto (gateway rejects missing model with 400)", () => {
+    const body = synapseConsultBody({ question: "q?" })
+    expect(body.model).toBe("auto")
+    const json = JSON.parse(JSON.stringify(body))
+    expect(json.model).toBe("auto")
+  })
 })
 
 describe("consultSanitize", () => {
