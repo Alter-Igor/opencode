@@ -118,3 +118,34 @@ Programmatic surface: `packages/core/src/plugin/synapse-consult-monitor.ts` — 
 ### Tests
 
 `bun test test/plugin/synapse-consult.test.ts test/plugin/synapse-consult-guard.test.ts test/plugin/synapse-consult-monitor.test.ts test/plugin/handover-compaction.test.ts` from `packages/core`.
+
+## Live verification (2026-11-29, web portal)
+
+Ran against the repo build (not the installed `opencodealt` service, which is API-only and predates the feature):
+
+- Server: `bun run dev serve --hostname 127.0.0.1 --port 4096 --cors http://localhost:3000` with `OPENCODE_PASSWORD` set in the environment.
+- Client: `bun --cwd packages/app dev` (vite on :3000), signed in through the connect screen's **Use password** form (the `?auth_token=` link is single-use and lands back on the connect screen).
+
+What was proven, in the web/desktop permission dock (the renderer Fable flagged as a BLOCKER):
+
+- The dock shows the **verbatim question** plus the full `question:<64-hex>` pattern - approval is not hash theatre.
+- Approving with **Allow always** still re-prompted on the next distinct question: `always: []` holds (AIESC-02).
+- `CONSULT_ASKED` then `CONSULT_ERROR` were audited with a status-only message; the question text appears nowhere in the log line, and the model did not retry after the failure.
+- After the fix below: `CONSULT_ANSWERED` with `servedModel` and the advisory rendered framed as `UNTRUSTED ADVISORY`, `advisory_only: true`, `quality_tier_requested: economy`.
+- The monitor read-side over the real log reported `{asked: 3, answered: 1, errors: 2}` and health `watch`, i.e. it flagged the regression below on its own.
+
+**Bug found and fixed (this is why live testing matters):** a consult with the **default** (omitted) `model` argument always failed. `validConsultModel(undefined)` is true, so the body builder emitted `model: undefined`, `JSON.stringify` dropped the key, and the gateway answered `400 Invalid OpenAI chat completion request: model: Required`. `synapseConsultBody` now defaults an omitted model to `auto`; the unit tests had covered an invalid model and an explicit model, but never the omitted one. The error looked like an expired credential from the outside - the 8ms ask-to-error gap was the tell that no WAN round trip had happened.
+
+### Live recipe (browser)
+
+To repeat this without a CLI terminal, start the repo server and app as above, then in the portal prompt:
+
+```
+Call the synapse_consult tool exactly once with quality_tier economy and NO model argument.
+The question argument must be exactly: For a low-contention queue, is optimistic or pessimistic
+locking more appropriate and what are the common failure modes? Then quote the advisory verbatim.
+Do not use any other tool.
+```
+
+Each distinct question re-prompts by design, so expect one dock per consult. Budget is 5 asks per
+session (a failed call still counts), and the 6th is blocked before the gate.
