@@ -246,9 +246,15 @@ describe("tool.send_message", () => {
       expect(text).not.toContain("from_agent")
     })
 
-    test("leaves out a blank title and a missing agent", async () => {
-      const { text } = await send({ title: "   " })
+    test("keeps the plain tag when the title is blank, even if the agent is known", async () => {
+      const { text } = await send({ title: "   ", agent: "build" })
       expect(text).toContain(`<incoming_message from="session:${sender}">`)
+      expect(text).not.toContain("from_agent")
+    })
+
+    test("names the title alone when the agent is unknown", async () => {
+      const { text } = await send({ title: "Fix cowork peer discovery" })
+      expect(text).toContain(`<incoming_message from="session:${sender}" from_title="Fix cowork peer discovery">`)
     })
 
     test("clips a long title to 120 characters", async () => {
@@ -272,9 +278,10 @@ describe("tool.send_message", () => {
       )
     })
 
-    test("keeps the plain reply tag when the replier has no title and agent is unknown", async () => {
-      const { res } = await send({ agent: "build" }, "wait_reply", {})
+    test("keeps the plain reply tag when the replier has no title, even if the agent is known", async () => {
+      const { res } = await send({ title: "Asker", agent: "build" }, "wait_reply", { agent: "plan" })
       expect(res.output).toContain(`<message_reply from="session:${target}" session="${target}">`)
+      expect(res.output).not.toContain("from_agent")
     })
   })
 })

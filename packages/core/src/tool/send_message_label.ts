@@ -8,9 +8,12 @@ export function attributeValue(text: string) {
   return clipped.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
 }
 
-// ` from_title="..." from_agent="..."`, or an empty string when neither is known.
+// ` from_title="..." from_agent="..."`. The title leads: with no usable title this returns an
+// empty string, so the tag stays exactly as it was before labels existed (issue #305).
+// `agent` is the agent id, the same value `agent:<id>` accepts.
 export function labelAttributes(info: { title?: string; agent?: string } | undefined) {
   const title = info?.title ? attributeValue(info.title) : ""
+  if (!title) return ""
   const agent = info?.agent ? attributeValue(info.agent) : ""
-  return `${title ? ` from_title="${title}"` : ""}${agent ? ` from_agent="${agent}"` : ""}`
+  return ` from_title="${title}"${agent ? ` from_agent="${agent}"` : ""}`
 }
