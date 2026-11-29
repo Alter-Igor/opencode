@@ -186,7 +186,8 @@ const services = [
 
 export type Requirements = Context.Service.Identifier<(typeof services)[number]>
 
-export const requirements = LayerNode.group([  Agent.node,
+export const requirements = LayerNode.group([
+  Agent.node,
   Artifact.node,
   AppProcess.node,
   Provider.node,

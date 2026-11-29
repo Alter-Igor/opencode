@@ -1888,7 +1888,10 @@ export interface FormApi<E = never> {
   readonly list: FormListOperation<E>
 }
 
-export type ServerCoworkPeersInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
+export type ServerCoworkPeersInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: Session.ID
+}
 export type ServerCoworkPeersOutput = {
   readonly location: Location.PublicRef
   readonly data: {
@@ -1903,7 +1906,7 @@ export type ServerCoworkPeersOutput = {
   }
 }
 export type ServerCoworkPeersOperation<E = never> = (
-  input?: ServerCoworkPeersInput,
+  input: ServerCoworkPeersInput,
 ) => Effect.Effect<ServerCoworkPeersOutput, E>
 
 export type ServerCoworkClaimInput = {

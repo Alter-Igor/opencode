@@ -31,6 +31,26 @@ import { SessionID } from "@opencode/schema/session-id"
 const TOUCH_WINDOW_MS = 5 * 60 * 1000 // same-file conflict evidence window
 const CLAIM_TTL_MS = 10 * 60 * 1000 // an unused claim lapses after 10 min
 
+/**
+ * Drop expired claims and out-of-window touches. Exported for testing; the
+ * service prunes on every write so stale entries never accumulate.
+ */
+export const pruneRegistry = (registry: Registry, now: number): Registry => {
+  const claims: Record<string, Registry["claims"][string]> = {}
+  for (const [file, claimEntry] of Object.entries(registry.claims)) {
+    if (claimEntry.expiresAt > now) claims[file] = claimEntry
+  }
+  const touches: Record<string, Record<string, number>> = {}
+  for (const [sid, files] of Object.entries(registry.touches)) {
+    const kept: Record<string, number> = {}
+    for (const [file, ts] of Object.entries(files)) {
+      if (now - ts <= TOUCH_WINDOW_MS) kept[file] = ts
+    }
+    if (Object.keys(kept).length) touches[sid] = kept
+  }
+  return { claims: claims as Registry["claims"], touches: touches as Registry["touches"] }
+}
+
 const KV_REGISTRY = "cowork/registry"
 
 const Registry = Schema.Struct({
@@ -140,29 +160,13 @@ const layer = Layer.effect(
     // fleet scale (the whole state is a few KB) and always consistent.
     const mutex = Semaphore.makeUnsafe(1)
 
-    const prune = (registry: Registry, now: number): Registry => {
-      const claims: Record<string, Registry["claims"][string]> = {}
-      for (const [file, claimEntry] of Object.entries(registry.claims)) {
-        if (claimEntry.expiresAt > now) claims[file] = claimEntry
-      }
-      const touches: Record<string, Record<string, number>> = {}
-      for (const [sid, files] of Object.entries(registry.touches)) {
-        const kept: Record<string, number> = {}
-        for (const [file, ts] of Object.entries(files)) {
-          if (now - ts <= TOUCH_WINDOW_MS) kept[file] = ts
-        }
-        if (Object.keys(kept).length) touches[sid] = kept
-      }
-      return { claims: claims as Registry["claims"], touches: touches as Registry["touches"] }
-    }
-
     const recordTouch: Interface["recordTouch"] = Effect.fn("Cowork.recordTouch")(function* (input) {
       const key = fileKey(input.filePath)
       if (!key) return
       const touched = yield* mutex.withPermits(1)(
         Effect.gen(function* () {
           const now = Date.now()
-          const registry = prune(yield* load, now)
+          const registry = pruneRegistry(yield* load, now)
           const mine: Record<string, number> = { ...(registry.touches[input.sessionID] ?? {}) }
           mine[key] = now
           const nextTouches: Registry["touches"] = { ...registry.touches, [input.sessionID]: mine }
@@ -185,7 +189,7 @@ const layer = Layer.effect(
       const key = fileKey(input.filePath)
       if (!key) return []
       const now = Date.now()
-      const registry = prune(yield* load, now)
+      const registry = pruneRegistry(yield* load, now)
       const out: TouchClash[] = []
       const others = Object.entries(registry.touches)
         .filter(([sid, files]) => sid !== input.sessionID && files[key] !== undefined)
@@ -206,7 +210,7 @@ const layer = Layer.effect(
       return yield* mutex.withPermits(1)(
         Effect.gen(function* () {
           const now = Date.now()
-          const registry = prune(yield* load, now)
+          const registry = pruneRegistry(yield* load, now)
           const existing = registry.claims[key]
           if (existing && existing.sessionID !== input.sessionID) {
             yield* bus
@@ -237,7 +241,7 @@ const layer = Layer.effect(
       return yield* mutex.withPermits(1)(
         Effect.gen(function* () {
           const now = Date.now()
-          const registry = prune(yield* load, now)
+          const registry = pruneRegistry(yield* load, now)
           const existing = registry.claims[key]
           if (!existing || existing.sessionID !== input.sessionID) return { ok: false }
           const claims: Registry["claims"] = Object.fromEntries(
@@ -257,7 +261,7 @@ const layer = Layer.effect(
       const directory = input.directory ?? me.location.directory
       const repo = repoKey(directory)
       const now = Date.now()
-      const registry = prune(yield* load, now)
+      const registry = pruneRegistry(yield* load, now)
       const myTouches = new Set(Object.keys(registry.touches[input.sessionID] ?? {}))
       const listed = yield* sessions.list({ limit: 1000 })
       return listed.data

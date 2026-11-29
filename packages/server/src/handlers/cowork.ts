@@ -1,5 +1,4 @@
 import { Cowork } from "@opencode/core/cowork"
-import { Session } from "@opencode/core/session"
 import { Location } from "@opencode/core/location"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
@@ -13,38 +12,24 @@ const missingSession = (sessionID: string) =>
 export const CoworkHandler = HttpApiBuilder.group(Api, "server.cowork", (handlers) =>
   Effect.gen(function* () {
     const cowork = yield* Cowork.Service
-    const sessions = yield* Session.Service
     return handlers
       .handle(
         "cowork.peers",
-        Effect.fn(function* () {
-          // Peers are the active sessions in the same repo as the requesting location.
+        Effect.fn(function* (ctx) {
+          // One definition of "peer": the core service, which matches the repo
+          // group AND shared touched files. Do not re-implement the filter here.
           const location = yield* Location.Service
-          const repo = Cowork.repoKey(location.directory)
           return yield* response(
             Effect.gen(function* () {
-              const listed = yield* sessions.list({ limit: 1000 }).pipe(
-                Effect.catchTag("Session.InvalidListCursorError", () =>
-                  Effect.die(
-                    new Error("unreachable: list without a cursor cannot produce an invalid-cursor error"),
+              const peers = yield* cowork
+                .peers({ sessionID: ctx.query.sessionID, directory: location.directory })
+                .pipe(
+                  Effect.catchTag("Session.InvalidListCursorError", () =>
+                    Effect.die(new Error("unreachable: list without a cursor cannot produce an invalid-cursor error")),
                   ),
-                ),
-              )
-              const peers = listed.data
-                .filter(
-                  (candidate) =>
-                    candidate.id !== undefined &&
-                    candidate.location.directory &&
-                    Cowork.repoKey(candidate.location.directory) === repo,
+                  Effect.catchTag("Session.NotFoundError", (error) => Effect.fail(missingSession(error.sessionID))),
                 )
-                .map((candidate) => ({
-                  sessionID: candidate.id,
-                  title: candidate.title,
-                  directory: candidate.location.directory,
-                  model: candidate.model ? `${candidate.model.providerID}/${candidate.model.id}` : undefined,
-                  parentID: candidate.parentID,
-                }))
-              return { repoKey: repo, peers }
+              return { repoKey: Cowork.repoKey(location.directory), peers }
             }),
           )
         }),
