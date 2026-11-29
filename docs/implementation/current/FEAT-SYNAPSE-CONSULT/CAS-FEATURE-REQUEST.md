@@ -32,7 +32,7 @@ A small/on-prem agent escalates **one abstract, de-identified reasoning question
 
 - AIESC-01: `x-quality-tier` always declared, default `balanced` (not silently premium).
 - AIESC-02: Human-owned gate. V2 `permission.evaluate` hook upgrades allow→ask. DENIES outright when unattended. Guard plugin in `guarded` set (repo config cannot remove it).
-- AIESC-03: Budget 5/session checked before prompting. Every branch audit-logged. Spent sessions never forgotten by eviction.
+- AIESC-03: Budget 5/session checked before prompting, persisted to a file ledger whose takes are file-transaction-under-lock (cross-process and restart durable). Every branch audit-logged. Only window-expired entries are ever evicted.
 - AIESC-04: Any forced privacy tier ≠ `cloud-ok` refuses before any work. Tool not registered when off or blocked.
 - Scrubber rejects (never silently sanitizes). The model must re-author the question abstractly.
 - `model` arg validated against loaded Synapse catalog — not an unchecked outbound channel.
@@ -42,7 +42,7 @@ A small/on-prem agent escalates **one abstract, de-identified reasoning question
 ### Residual risks (ADR'd)
 
 - The chosen topic can still indirectly identify a client - the human sees the question and decides. Integrity of the advisory is not claimed.
-- Budget counts now persist to disk on the OpenCode side, but gateway-wide accounting belongs to Synapse: [Synapse#2664](https://github.com/Alterspective-Engine/Alterspective-Synapse/issues/2664). CAS can do better trivially via its existing durable run records.
+- Budget counts are a cross-process file ledger on the OpenCode side (corrupt fails closed and quarantines), but gateway-wide accounting belongs to Synapse: [Synapse#2664](https://github.com/Alterspective-Engine/Alterspective-Synapse/issues/2664). CAS can do better trivially via its existing durable run records.
 - AIESC-07 fleet metrics / cross-session hints not built - scoped to the gateway per [Synapse#2665](https://github.com/Alterspective-Engine/Alterspective-Synapse/issues/2665).
 
 ## Why CAS is the right place for this
