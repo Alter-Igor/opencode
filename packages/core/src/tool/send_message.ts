@@ -8,7 +8,7 @@ import { Permission } from "../permission.js"
 import { Session } from "../session.js"
 import { SessionSchema } from "../session/schema.js"
 import DESCRIPTION from "./send_message.txt"
-import { incomingOpenTag, replyOpenTag } from "./send_message_label.js"
+import { escapeAttribute, incomingOpenTag, neutralizeBody, replyOpenTag } from "./send_message_label.js"
 
 export const id = "send_message"
 export const name = "send_message"
@@ -25,8 +25,12 @@ export const Parameters = Schema.Struct({
     description:
       "Delivery mode: 'fire_and_forget' (default, posts message and returns immediately) or 'wait_reply' (waits for recipient to respond)",
   }),
-  correlation_id: Schema.optionalKey(Schema.String).annotate({
-    description: "Optional conversation or correlation tracking ID",
+  // Bound to a token: the id rides verbatim on the receiver's tag line, so no quotes, angle
+  // brackets, whitespace, or invisible characters, and never long enough to bloat the tag (#308).
+  correlation_id: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128), Schema.isPattern(/^[A-Za-z0-9._:-]+$/)),
+  ).annotate({
+    description: "Optional conversation or correlation tracking ID (A-Za-z0-9._:-, max 128 chars)",
   }),
 })
 
@@ -121,7 +125,7 @@ export const executeSendMessage = Effect.fn("SendMessageTool.execute")(function*
       }
 
       return response(
-        `<message_reply from="${recipient}">\n${res.text}\n</message_reply>`,
+        `<message_reply from="${escapeAttribute(recipient)}">\n${neutralizeBody(res.text)}\n</message_reply>`,
         { target: recipient, reply: res.text, status: "replied" },
         `Received reply from ${recipient}`,
       )
@@ -135,7 +139,7 @@ export const executeSendMessage = Effect.fn("SendMessageTool.execute")(function*
     }).catch(() => {})
 
     return response(
-      `<message_delivery status="dispatched" recipient="${recipient}" mode="fire_and_forget" />`,
+      `<message_delivery status="dispatched" recipient="${escapeAttribute(recipient)}" mode="fire_and_forget" />`,
       { target: recipient, status: "dispatched" },
     )
   }
@@ -181,7 +185,7 @@ export const executeSendMessage = Effect.fn("SendMessageTool.execute")(function*
       }
 
       return response(
-        `<message_delivery status="delivered" recipient="${recipient}" mode="inbox_posted" />`,
+        `<message_delivery status="delivered" recipient="${escapeAttribute(recipient)}" mode="inbox_posted" />`,
         { target: recipient, status: "posted" },
       )
     }
@@ -211,13 +215,13 @@ export const executeSendMessage = Effect.fn("SendMessageTool.execute")(function*
       }
 
       return response(
-        `<message_delivery status="delivered" recipient="${recipient}" mode="webhook_posted" />`,
+        `<message_delivery status="delivered" recipient="${escapeAttribute(recipient)}" mode="webhook_posted" />`,
         { target: recipient, status: "dispatched" },
       )
     }
 
     return response(
-      `<message_delivery status="queued_local" recipient="${recipient}">No external supervisor bridge configured (OCD_INBOX_URL or SUPERVISOR_WEBHOOK_URL not set). Message recorded in session history.</message_delivery>`,
+      `<message_delivery status="queued_local" recipient="${escapeAttribute(recipient)}">No external supervisor bridge configured (OCD_INBOX_URL or SUPERVISOR_WEBHOOK_URL not set). Message recorded in session history.</message_delivery>`,
       { target: recipient, status: "queued_local" },
       `Queued message for ${recipient}`,
     )
@@ -312,7 +316,7 @@ export const executeSendMessage = Effect.fn("SendMessageTool.execute")(function*
   const sender = yield* deps.getSession(sessionID).pipe(Effect.orElseSucceed(() => undefined))
   const formattedMessage = [
     incomingOpenTag(`session:${sessionID}`, sender, params.correlation_id),
-    params.message,
+    neutralizeBody(params.message),
     `</incoming_message>`,
   ].join("\n")
 
@@ -348,7 +352,7 @@ export const executeSendMessage = Effect.fn("SendMessageTool.execute")(function*
       const replyText = result.parts.findLast((p) => p.type === "text")?.text ?? ""
       const replier = yield* deps.getSession(targetSessionID).pipe(Effect.orElseSucceed(() => undefined))
       return response(
-        `${replyOpenTag(recipient, targetSessionID, { title: replier?.title, agent: replier?.agent ?? targetAgentName })}\n${replyText}\n</message_reply>`,
+        `${replyOpenTag(recipient, targetSessionID, { title: replier?.title, agent: replier?.agent ?? targetAgentName })}\n${neutralizeBody(replyText)}\n</message_reply>`,
         { target: recipient, targetSessionID, reply: replyText, status: "replied" },
         `Received reply from ${recipient}`,
       )
@@ -362,7 +366,7 @@ export const executeSendMessage = Effect.fn("SendMessageTool.execute")(function*
       })
       .pipe(Effect.ignore)
     return response(
-      `<message_delivery status="delivered" recipient="${recipient}" target_session="${targetSessionID}" mode="fire_and_forget" />`,
+      `<message_delivery status="delivered" recipient="${escapeAttribute(recipient)}" target_session="${targetSessionID}" mode="fire_and_forget" />`,
       { target: recipient, targetSessionID, status: "delivered" },
       `Sent message to ${recipient}`,
     )
@@ -376,14 +380,14 @@ export const executeSendMessage = Effect.fn("SendMessageTool.execute")(function*
       })
       .pipe(Effect.ignore)
     return response(
-      `<message_delivery status="delivered" recipient="${recipient}" target_session="${targetSessionID}" mode="fire_and_forget" />`,
+      `<message_delivery status="delivered" recipient="${escapeAttribute(recipient)}" target_session="${targetSessionID}" mode="fire_and_forget" />`,
       { target: recipient, targetSessionID, status: "delivered" },
       `Sent message to ${recipient}`,
     )
   }
 
   return response(
-    `<message_delivery status="queued" recipient="${recipient}" target_session="${targetSessionID}" />`,
+    `<message_delivery status="queued" recipient="${escapeAttribute(recipient)}" target_session="${targetSessionID}" />`,
     { target: recipient, targetSessionID, status: "queued" },
     `Message routed to ${targetSessionID}`,
   )
