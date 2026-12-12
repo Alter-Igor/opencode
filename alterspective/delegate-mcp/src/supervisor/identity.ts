@@ -19,7 +19,7 @@ const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/
 const MAX_HASHED_UNTRACKED = 2000
 
 function unavailable(message: string, detail: string): DelegateError {
-  return new DelegateError("sandbox_unavailable", message, "Check the OpenCode checkout (git and packages/opencode/package.json), then retry.", detail)
+  return new DelegateError("sandbox_unavailable", message, "Check the OpenCode checkout (git and packages/cli/package.json), then retry.", detail)
 }
 
 /** Repo-relative folder of the box Dockerfile (forward slashes: it is also a git pathspec). */
@@ -79,7 +79,9 @@ export function globToRegExp(pattern: string): RegExp {
 }
 
 async function readVersion(repoRoot: string): Promise<string> {
-  const file = path.join(repoRoot, "packages", "opencode", "package.json")
+  // The box builds the CLI package (docker/box/Dockerfile: `bun run --cwd packages/cli`), so its
+  // version names the build. packages/opencode has had no package.json since 44b6938b2a (#294).
+  const file = path.join(repoRoot, "packages", "cli", "package.json")
   let version: unknown
   try {
     version = (JSON.parse(await readFile(file, "utf8")) as { version?: unknown }).version

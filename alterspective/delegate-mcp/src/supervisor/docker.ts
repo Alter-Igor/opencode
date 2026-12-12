@@ -181,7 +181,7 @@ export function imageTag(image: string, version: string, content: string, dirty?
     throw new DelegateError(
       "sandbox_unavailable",
       "The OpenCode checkout has an unexpected version or commit, so the sandbox image cannot be named.",
-      "Check packages/opencode/package.json and the git checkout, then retry.",
+      "Check packages/cli/package.json and the git checkout, then retry.",
       `version=${version.slice(0, 40)} content=${content.slice(0, 40)}`,
     )
   const tag = `${version}-${content}${dirty ? `-dirty-${dirty}` : ""}`
