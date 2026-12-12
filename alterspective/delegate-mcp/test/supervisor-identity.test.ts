@@ -25,9 +25,9 @@ async function git(...args: string[]) {
 }
 
 async function seed(version: unknown = "1.2.3") {
-  await mkdir(path.join(repo, "packages", "opencode"), { recursive: true })
+  await mkdir(path.join(repo, "packages", "cli"), { recursive: true })
   await mkdir(path.dirname(dockerignorePath(repo)), { recursive: true })
-  await writeFile(path.join(repo, "packages", "opencode", "package.json"), JSON.stringify({ name: "opencode", version }))
+  await writeFile(path.join(repo, "packages", "cli", "package.json"), JSON.stringify({ name: "@opencode/cli", version }))
   await writeFile(dockerignorePath(repo), await readFile(REAL_DOCKERIGNORE, "utf8"))
   await writeFile(path.join(repo, "README.md"), "docs\n")
   await git("init", "-q")
@@ -92,11 +92,11 @@ describe("defaultSupervisorDeps: image identity (A-06, GAP-2 content hash)", () 
   test("a change inside the build context → -dirty-<hash> that follows the content", async () => {
     await seed()
     const clean = await image()
-    await writeFile(path.join(repo, "packages", "opencode", "new.ts"), "export const a = 1\n")
+    await writeFile(path.join(repo, "packages", "cli", "new.ts"), "export const a = 1\n")
     const first = (await defaultSupervisorDeps(config, options())).image
     expect(first).toMatch(/^opencode-delegate-box:1\.2\.3-[0-9a-f]{12}-dirty-[0-9a-f]{12}$/)
     expect(first.startsWith(`${clean}-dirty-`)).toBe(true)
-    await writeFile(path.join(repo, "packages", "opencode", "new.ts"), "export const a = 2\n")
+    await writeFile(path.join(repo, "packages", "cli", "new.ts"), "export const a = 2\n")
     const second = (await defaultSupervisorDeps(config, options())).image
     expect(second).not.toBe(first)
     expect((await defaultSupervisorDeps(config, options())).opencodeVersion).toContain(".dirty.")
@@ -134,8 +134,17 @@ describe("defaultSupervisorDeps: image identity (A-06, GAP-2 content hash)", () 
     await seed(null)
     const missing = await defaultSupervisorDeps(config, options()).catch((e: unknown) => e)
     expect((missing as DelegateError).code).toBe("sandbox_unavailable")
-    await writeFile(path.join(repo, "packages", "opencode", "package.json"), JSON.stringify({ version: "1.0; rm" }))
+    await writeFile(path.join(repo, "packages", "cli", "package.json"), JSON.stringify({ version: "1.0; rm" }))
     expect(((await defaultSupervisorDeps(config, options()).catch((e: unknown) => e)) as DelegateError).code).toBe("sandbox_unavailable")
+  })
+
+  test("reads the CLI package's version, not the old packages/opencode file (#294)", async () => {
+    await seed("2.2.5")
+    // A stale packages/opencode/package.json must not win: the box builds packages/cli.
+    await mkdir(path.join(repo, "packages", "opencode"), { recursive: true })
+    await writeFile(path.join(repo, "packages", "opencode", "package.json"), JSON.stringify({ version: "9.9.9" }))
+    const deps = await defaultSupervisorDeps(config, options())
+    expect(deps.opencodeVersion.startsWith("2.2.5-alterspective.")).toBe(true)
   })
 
   test("git failure → sandbox_unavailable (never a thrown plain Error)", async () => {
