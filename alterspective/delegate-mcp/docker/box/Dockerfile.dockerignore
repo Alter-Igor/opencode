@@ -1,6 +1,6 @@
 # Build context for docker/box/Dockerfile is the repo root. BuildKit uses this file
 # (named after the Dockerfile) instead of the root .dockerignore.
-# Allowlist: only what `bun install` + packages/opencode/script/build.ts need.
+# Allowlist: only what `bun install` + packages/cli/script/build.ts need.
 *
 !package.json
 !bun.lock
@@ -10,6 +10,8 @@
 !patches
 !packages
 !.github/TEAM_MEMBERS
+# packages/cli/script/build.ts imports ../../../script/native-arch (one file, no imports of its own).
+!script/native-arch.ts
 
 # Never ship host installs, build output or caches.
 **/node_modules
