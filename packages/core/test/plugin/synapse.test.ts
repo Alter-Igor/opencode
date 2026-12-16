@@ -188,6 +188,13 @@ describe("audienceIsSynapse", () => {
     expect(audienceIsSynapse(makeJwt({ aud: "https://synapse-mcp.alterspective.com.au/mcp" }))).toBe(false)
   })
 
+  test("#334: the configured audience (synapse-staging) takes the REST path too", () => {
+    const staging = makeJwt({ aud: "synapse-staging" })
+    expect(audienceIsSynapse(staging, "synapse-staging")).toBe(true)
+    expect(audienceIsSynapse(makeJwt({ aud: ["synapse-staging"] }), "synapse-staging")).toBe(true)
+    expect(audienceIsSynapse(staging, "synapse")).toBe(false)
+  })
+
   test("false for non-JWT tokens", () => {
     expect(audienceIsSynapse("sk-static-key")).toBe(false)
     expect(audienceIsSynapse(undefined)).toBe(false)

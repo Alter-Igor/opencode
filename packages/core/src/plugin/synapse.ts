@@ -357,11 +357,16 @@ export function parseJwtPayload(token: string): Record<string, unknown> | null {
  * REST inference plane admits (ADR-0076 pass-through). A token minted for the MCP
  * resource URI is only good for the MCP facade, so it must take the bridge path -
  * where no tool schemas exist and models can only guess text tool calls.
+ * #334: the configured audience (OPENCODE_SYNAPSE_AUDIENCE, e.g. `synapse-staging`) counts too.
  */
-export function audienceIsSynapse(token: string | undefined): boolean {
+export function audienceIsSynapse(
+  token: string | undefined,
+  audience: string = resolveSynapseAudience(SYNAPSE_AUDIENCE),
+): boolean {
   if (!token || !token.startsWith("eyJ")) return false
   const aud = parseJwtPayload(token)?.aud
-  return aud === "synapse" || (Array.isArray(aud) && aud.includes("synapse"))
+  const accepted = (value: unknown) => value === SYNAPSE_AUDIENCE || value === audience
+  return accepted(aud) || (Array.isArray(aud) && aud.some(accepted))
 }
 
 export function accessTokenIsExpiring(token: string | undefined, skewMs = ACCESS_TOKEN_REFRESH_SKEW_MS): boolean {
@@ -927,6 +932,8 @@ interface SynapsePluginOptions {
 export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePluginOptions): Promise<Hooks> {
   const inferenceUrl = options?.inferenceUrl || process.env.SYNAPSE_BASE_URL || SYNAPSE_DEFAULT_INFERENCE_URL
   const audience = options?.audience || SYNAPSE_AUDIENCE
+  // #334: the app a device sign-in asks Keystone for, and the REST plane accepts (`synapse-staging` on staging).
+  const restAudience = options?.audience || resolveSynapseAudience(SYNAPSE_AUDIENCE)
   const userAgent = `opencode/${InstallationVersion}`
   const privacyTier = options?.privacyTier ?? forcedPrivacyTier()
   // synapse_consult: per-session budget so one runaway session cannot spam
@@ -1202,7 +1209,7 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
 
         const resolvedKey = authData.type === "api" ? authData.key : authData.type === "oauth" ? authData.access : ""
         const isJwtToken = resolvedKey.startsWith("eyJ")
-        bridgeMode = isJwtToken && !audienceIsSynapse(resolvedKey)
+        bridgeMode = isJwtToken && !audienceIsSynapse(resolvedKey, restAudience)
 
         return {
           apiKey: isJwtToken ? "oauth-synapse-bearer" : resolvedKey,
@@ -1308,7 +1315,7 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
             // token minted for the MCP resource URI (older logins) falls back to the
             // MCP bridge - which cannot carry tool schemas, so models there can only
             // guess text tool calls.
-            bridgeMode = activeToken.startsWith("eyJ") && !audienceIsSynapse(activeToken)
+            bridgeMode = activeToken.startsWith("eyJ") && !audienceIsSynapse(activeToken, restAudience)
             if (bridgeMode && rawMessages.length > 0) {
                 // The bridge chat tool has no tier knob; evaluate the tracker so a
                 // persistently failing bridge session still reaches the human gate (AIESC-03).
@@ -1912,7 +1919,7 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
             if (!brokerKey) {
               return startKeystoneDeviceSignIn({
                 issuer: options?.issuer,
-                audience: options?.audience || resolveSynapseAudience(SYNAPSE_AUDIENCE),
+                audience: restAudience,
                 fetch: fetcher,
                 sleep: options?.sleep,
                 openUrl,

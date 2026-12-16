@@ -7,7 +7,7 @@ import { InstallationVersion } from "../installation/version.js"
 export const KEYSTONE_ISSUER = "https://identity.alterspective.com.au"
 export const KEYSTONE_DEVICE_CLIENT_ID = "opencode-cli"
 export const KEYSTONE_DEVICE_SCOPE = "synapse:inference:invoke offline_access"
-/** Sign in against another Keystone (staging). An https origin, or http on localhost / 127.0.0.1. */
+/** Sign in against another Keystone (a local or test one). An https origin, or http on localhost / 127.0.0.1. */
 export const KEYSTONE_ISSUER_ENV = "OPENCODE_KEYSTONE_ISSUER"
 /** The Keystone app id the access token is minted for (staging: `synapse-staging`). */
 export const SYNAPSE_AUDIENCE_ENV = "OPENCODE_SYNAPSE_AUDIENCE"
