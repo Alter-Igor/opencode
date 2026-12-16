@@ -208,6 +208,8 @@ export interface SynapseStoredCredential {
   expiresAt?: number
   clientId?: string
   clientSecret?: string
+  /** #334: the Keystone origin a device sign-in used; its refreshes go to the same one. */
+  issuer?: string
   /** Tokens/refresh tokens rotated by in-flight refreshes of the active credential. */
   replacedTokens?: string[]
 }
@@ -312,6 +314,7 @@ async function readAuthData(file: string): Promise<unknown> {
 }
 
 let authJsonQueue: Promise<void> = Promise.resolve()
+const MAX_REPLACED_TOKENS = 32
 
 /** Serialized, atomic read-modify-write helper for `auth.json` shared across Synapse plugins. */
 export async function writeAuthJsonEntry(
@@ -345,9 +348,15 @@ export async function writeAuthJsonEntry(
         ? prevMeta.replacedTokens.filter((item): item is string => typeof item === "string" && item !== "")
         : []
       const nextMeta = isRecord(body.metadata) ? { ...body.metadata } : {}
-      const replacedTokens = Array.from(
+      const allReplaced = Array.from(
         new Set([...prevReplaced, ...(prevToken ? [prevToken] : []), ...(prevRefresh ? [prevRefresh] : [])]),
       )
+      // #334: device tokens rotate every few minutes, so the list is bounded: the sign-in's own pair
+      // (a V2 credential that was never synced still holds it) plus the newest ones.
+      const replacedTokens =
+        allReplaced.length > MAX_REPLACED_TOKENS
+          ? [...allReplaced.slice(0, 2), ...allReplaced.slice(2 - MAX_REPLACED_TOKENS)]
+          : allReplaced
       if (replacedTokens.length > 0) nextMeta.replacedTokens = replacedTokens
       current[id] = { ...body, metadata: nextMeta }
     } else {
@@ -396,6 +405,7 @@ export async function readStoredSynapseCredential(
     expiresAt: optionalEpochMs(meta.expiresAt) ?? (oauth ? optionalEpochMs(entry.expires) : undefined),
     clientId: optionalString(meta.clientId),
     clientSecret: optionalString(meta.clientSecret),
+    issuer: optionalString(meta.issuer),
     ...(replacedTokens && replacedTokens.length > 0 ? { replacedTokens } : {}),
   }
 }

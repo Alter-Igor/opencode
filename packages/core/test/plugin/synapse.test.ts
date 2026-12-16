@@ -5,12 +5,9 @@ import path from "path"
 import {
   accessTokenIsExpiring,
   extractToolCallsFromModelOutput,
-  buildAuthorizeUrl,
-  exchangeCodeForTokens,
   parseJwtPayload,
   refreshKeystoneToken,
   normalizeSystemMessages,
-  registerKeystoneClient,
   SynapseAuthPlugin,
   audienceIsSynapse,
   buildHandoffLoginUrl,
@@ -62,75 +59,27 @@ describe("SynapseAuthPlugin", () => {
     expect(accessTokenIsExpiring(undefined, 0)).toBe(false)
   })
 
-  test("builds valid Keystone OAuth URL with audience=synapse", () => {
-    const pkce = { verifier: "ver-123", challenge: "chal-456" }
-    const urlString = buildAuthorizeUrl({
-      clientId: "client-abc",
-      redirectUri: "http://127.0.0.1:1459/auth/callback",
-      pkce,
-      state: "state-789",
-    })
-    const url = new URL(urlString)
-
-    expect(url.origin + url.pathname).toBe("https://identity.alterspective.com.au/api/oauth/authorize")
-    expect(url.searchParams.get("response_type")).toBe("code")
-    expect(url.searchParams.get("client_id")).toBe("client-abc")
-    expect(url.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:1459/auth/callback")
-    expect(url.searchParams.get("audience")).toBe("synapse")
-    expect(url.searchParams.get("scope")).toContain("mcp:gpaas")
-    expect(url.searchParams.get("code_challenge")).toBe("chal-456")
-    expect(url.searchParams.get("code_challenge_method")).toBe("S256")
-    expect(url.searchParams.get("state")).toBe("state-789")
-  })
-
-  test("registers client and exchanges token successfully with mock fetcher", async () => {
-    let requestedAudience = ""
-    const mockFetch: any = async (input: any, init: any) => {
-      const url = String(input)
-      if (url.includes("/register")) {
-        return new Response(JSON.stringify({ client_id: "test-client-id" }), { status: 200 })
-      }
-      if (url.includes("/token")) {
-        const body = typeof init?.body === "string" ? init.body : (init?.body as any)?.toString()
-        const searchParams = new URLSearchParams(body)
-        requestedAudience = searchParams.get("audience") || ""
-
-        return new Response(
-          JSON.stringify({
-            access_token: "test-access-token",
-            refresh_token: "test-refresh-token",
-            expires_in: 3600,
-          }),
-          { status: 200 },
-        )
-      }
-      return new Response("Not found", { status: 404 })
-    }
-
-    const reg = await registerKeystoneClient("http://127.0.0.1:1459/auth/callback", mockFetch)
-    expect(reg.clientId).toBe("test-client-id")
-
-    const tokens = await exchangeCodeForTokens(
-      {
-        clientId: reg.clientId,
-        code: "auth-code",
-        redirectUri: "http://127.0.0.1:1459/auth/callback",
-        verifier: "test-verifier",
+  test("refreshes with a refresh grant and surfaces Keystone's error and error_description", async () => {
+    const bodies: URLSearchParams[] = []
+    const replies = [
+      Response.json({ access_token: "test-access-token", refresh_token: "test-refresh-token", expires_in: 3600 }),
+      Response.json({ error: "invalid_grant", error_description: "refresh token reused" }, { status: 400 }),
+    ]
+    const mockFetch = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        bodies.push(new URLSearchParams(init?.body instanceof URLSearchParams ? init.body : undefined))
+        return replies.shift()!
       },
-      mockFetch,
+      { preconnect: fetch.preconnect },
     )
-    expect(tokens.access_token).toBe("test-access-token")
-    expect(tokens.refresh_token).toBe("test-refresh-token")
-    expect(requestedAudience).toBe("synapse")
-
-    const refreshed = await refreshKeystoneToken(
-      {
-        clientId: reg.clientId,
-        refreshToken: tokens.refresh_token!,
-      },
-      mockFetch,
-    )
+    const refreshed = await refreshKeystoneToken({ clientId: "client-id", refreshToken: "rt-1" }, mockFetch)
     expect(refreshed.access_token).toBe("test-access-token")
+    expect(bodies[0].get("grant_type")).toBe("refresh_token")
+    expect(bodies[0].has("client_secret")).toBe(false)
+    expect(bodies[0].has("scope")).toBe(false)
+    await expect(refreshKeystoneToken({ clientId: "client-id", refreshToken: "rt-2" }, mockFetch)).rejects.toThrow(
+      "Keystone token refresh failed (400): invalid_grant - refresh token reused",
+    )
   })
 
   test("exposes synapse provider with oauth and api methods, and synapse_probe tool", async () => {
@@ -342,7 +291,7 @@ describe("#257: recordServedModelSideband", () => {
   })
 })
 
-describe("#248: public-client PKCE fallback and concrete error reporting", () => {
+describe("#248 / #334: sign-in without a broker key and concrete error reporting", () => {
   test("resolveBrokerKey returns empty string when OPENCODE_KEYSTONE_BROKER_KEY is unset", () => {
     const prev = process.env.OPENCODE_KEYSTONE_BROKER_KEY
     delete process.env.OPENCODE_KEYSTONE_BROKER_KEY
@@ -354,25 +303,18 @@ describe("#248: public-client PKCE fallback and concrete error reporting", () =>
     }
   })
 
-  test("falls back to public-client PKCE flow when OPENCODE_KEYSTONE_BROKER_KEY is unset, and surfaces concrete errors via TUI toast", async () => {
+  test("uses device sign-in (no client registration) when OPENCODE_KEYSTONE_BROKER_KEY is unset, and toasts a failed start", async () => {
     const prevBroker = process.env.OPENCODE_KEYSTONE_BROKER_KEY
     delete process.env.OPENCODE_KEYSTONE_BROKER_KEY
-
     const toasts: Array<{ title?: string; message?: string; variant?: string }> = []
-    const origFetch = globalThis.fetch
-    let registerCalls = 0
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.includes("/api/oauth/register")) {
-        registerCalls++
-        if (registerCalls === 1) {
-          return new Response(JSON.stringify({ client_id: "pkce-fallback-client" }), { status: 200 })
-        }
-        return new Response("registration boom", { status: 502 })
-      }
-      return new Response("not found", { status: 404 })
-    }) as typeof fetch
-
+    const urls: string[] = []
+    const keystone = Object.assign(
+      async (input: RequestInfo | URL) => {
+        urls.push(String(input))
+        return new Response("device boom", { status: 502 })
+      },
+      { preconnect: fetch.preconnect },
+    )
     const pluginInput = {
       client: {
         tui: {
@@ -390,43 +332,17 @@ describe("#248: public-client PKCE fallback and concrete error reporting", () =>
     }
 
     try {
-      const hooks = await SynapseAuthPlugin(pluginInput, {
-        oauthPort: 19459,
-        openBrowser: async () => undefined,
-      })
-
+      const hooks = await SynapseAuthPlugin(pluginInput, { fetch: keystone, openBrowser: async () => undefined })
       const oauthMethod = hooks.auth?.methods[0]
-      expect(oauthMethod?.type).toBe("oauth")
       if (!oauthMethod || oauthMethod.type !== "oauth") throw new Error("missing oauth method")
-
-      // 1) When DCR succeeds with no broker key, authorize returns the PKCE authorize URL
-      const authStart = await oauthMethod.authorize()
-      expect(registerCalls).toBe(1)
-      expect(authStart.url).toContain("/api/oauth/authorize")
-      expect(authStart.url).toContain("client_id=pkce-fallback-client")
-      expect(authStart.url).toContain("code_challenge_method=S256")
-
-      // Close the callback server by sending an oauth error redirect
-      const redirectParam = new URL(authStart.url).searchParams.get("redirect_uri")!
-      await origFetch(`${redirectParam}?error=access_denied`).catch(() => undefined)
-      const callbackRes = await (authStart.callback as () => Promise<{ type: string }>)()
-      expect(callbackRes).toEqual({ type: "failed" })
-      expect(toasts.length).toBeGreaterThanOrEqual(1)
-      expect(toasts[0]?.variant).toBe("error")
-
-      // 2) When DCR fails during PKCE fallback, authorize logs + shows toast and callback returns { type: "failed" }
-      const hooks2 = await SynapseAuthPlugin(pluginInput, {
-        oauthPort: 19460,
-        openBrowser: async () => undefined,
-      })
-      const oauthMethod2 = hooks2.auth?.methods[0]
-      if (!oauthMethod2 || oauthMethod2.type !== "oauth") throw new Error("missing oauth method")
-      const failedStart = await oauthMethod2.authorize()
+      const failedStart = await oauthMethod.authorize()
+      expect(urls).toEqual(["https://identity.alterspective.com.au/api/oauth/device/authorization"])
+      expect(failedStart.url).toBe("")
+      expect(failedStart.instructions).toContain("502")
       const failedCallback = await (failedStart.callback as () => Promise<{ type: string }>)()
       expect(failedCallback).toEqual({ type: "failed" })
-      expect(toasts.some((t) => (t.message ?? "").includes("502"))).toBe(true)
+      expect(toasts.some((t) => t.variant === "error" && (t.message ?? "").includes("502"))).toBe(true)
     } finally {
-      globalThis.fetch = origFetch
       if (prevBroker === undefined) delete process.env.OPENCODE_KEYSTONE_BROKER_KEY
       else process.env.OPENCODE_KEYSTONE_BROKER_KEY = prevBroker
     }

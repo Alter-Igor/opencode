@@ -56,10 +56,17 @@ import {
   createDurableConsultBudget,
   runSynapseConsult,
 } from "./synapse-consult"
+import {
+  KEYSTONE_ISSUER,
+  describeKeystoneFailure,
+  isDeviceClient,
+  keystoneRefreshTokenUrl,
+  resolveSynapseAudience,
+  startKeystoneDeviceSignIn,
+} from "./keystone-device"
 
-export const KEYSTONE_ISSUER = "https://identity.alterspective.com.au"
-export const KEYSTONE_REGISTER = `${KEYSTONE_ISSUER}/api/oauth/register`
-export const KEYSTONE_AUTHORIZE = `${KEYSTONE_ISSUER}/api/oauth/authorize`
+export { KEYSTONE_ISSUER }
+
 export const KEYSTONE_TOKEN = `${KEYSTONE_ISSUER}/api/oidc/token`
 export const SYNAPSE_DEFAULT_INFERENCE_URL = "https://synapse2-api.alterspective.com.au/v1"
 export const SYNAPSE_RESOURCE = "https://synapse-mcp.alterspective.com.au/mcp"
@@ -174,7 +181,6 @@ export function applyPrivacyTierHeader(cfg: { provider?: Record<string, any> }, 
 // (ADR-0076 pass-through). A resource-URI audience is rejected by /v1, which is why
 // the fork previously fell back to the MCP bridge (which cannot carry tool schemas).
 export const SYNAPSE_AUDIENCE = "synapse"
-export const OAUTH_SCOPES = "mcp:gpaas"
 /** The registered Keystone downstream app that brokers Synapse access for the fork. */
 export const HANDOFF_APP_ID = "opencode"
 export const KEYSTONE_LOGIN = `${KEYSTONE_ISSUER}/api/auth/login`
@@ -185,7 +191,7 @@ export const OAUTH_PORT = 1459
 export const OAUTH_REDIRECT_PATH = "/auth/callback"
 export const ACCESS_TOKEN_REFRESH_SKEW_MS = 120_000
 
-/** #248: resolve the optional broker key from the environment (trimmed). Empty means use PKCE fallback. */
+/** #248: resolve the optional broker key from the environment (trimmed). Empty means Keystone device sign-in (#334). */
 export function resolveBrokerKey(env: Record<string, string | undefined> = process.env): string {
   return (env[BROKER_KEY_ENV] ?? "").trim()
 }
@@ -316,23 +322,9 @@ export function setLatestSynapseServing(telemetry: SynapseServingTelemetry | und
   latestSynapseServing = telemetry
 }
 
-export interface PkceCodes {
-  verifier: string
-  challenge: string
-}
-
 export function base64UrlEncode(buffer: Uint8Array): string {
   const base64 = Buffer.from(buffer).toString("base64")
   return base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
-}
-
-export async function generatePKCE(): Promise<PkceCodes> {
-  const array = new Uint8Array(32)
-  crypto.getRandomValues(array)
-  const verifier = base64UrlEncode(array)
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))
-  const challenge = base64UrlEncode(new Uint8Array(digest))
-  return { verifier, challenge }
 }
 
 export function generateState(): string {
@@ -379,65 +371,6 @@ export function accessTokenIsExpiring(token: string | undefined, skewMs = ACCESS
   const expMs = payload.exp * 1000
   const effectiveSkew = Math.max(0, skewMs)
   return expMs <= Date.now() + effectiveSkew
-}
-
-export async function registerKeystoneClient(
-  redirect: string,
-  fetcher: typeof fetch = fetch,
-  registerUrl = KEYSTONE_REGISTER,
-): Promise<{ clientId: string }> {
-  const loopbackHosts = ["127.0.0.1", "localhost"]
-  const redirectUris = loopbackHosts.map((host) => {
-    const next = new URL(redirect)
-    next.hostname = host
-    return next.toString()
-  })
-
-  const response = await fetcher(registerUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({
-      client_name: "OpenCode Synapse Auth",
-      redirect_uris: redirectUris,
-      token_endpoint_auth_method: "none",
-      grant_types: ["authorization_code", "refresh_token"],
-      response_types: ["code"],
-      scope: OAUTH_SCOPES,
-    }),
-  })
-  const body = (await response.json().catch(() => ({}))) as { client_id?: string; error?: string }
-  if (!response.ok || !body.client_id) {
-    throw new Error(`Keystone client registration failed (${response.status})`)
-  }
-  return { clientId: body.client_id }
-}
-
-export function buildAuthorizeUrl(
-  input: {
-    clientId: string
-    redirectUri: string
-    pkce: PkceCodes
-    state: string
-    authorizeUrl?: string
-    scope?: string
-    audience?: string
-    resource?: string
-  },
-): string {
-  const endpoint = input.authorizeUrl || KEYSTONE_AUTHORIZE
-  const targetAudience = input.audience || SYNAPSE_AUDIENCE
-  const targetScope = input.scope || OAUTH_SCOPES
-  const params = new URLSearchParams({
-    response_type: "code",
-    client_id: input.clientId,
-    redirect_uri: input.redirectUri,
-    audience: targetAudience,
-    scope: targetScope,
-    code_challenge: input.pkce.challenge,
-    code_challenge_method: "S256",
-    state: input.state,
-  })
-  return `${endpoint}?${params.toString()}`
 }
 
 /**
@@ -499,69 +432,14 @@ export async function exchangeHandoffForSynapseToken(
     access_token?: string
     refresh_token?: string
     expires_in?: number
-    error?: string
   }
   if (!response.ok || !json.access_token) {
-    throw new Error(`Keystone token exchange failed (${response.status}): ${json.error || "unknown"}`)
+    throw new Error(describeKeystoneFailure("Keystone token exchange failed", response.status, json))
   }
   return {
     access_token: json.access_token,
     refresh_token: json.refresh_token,
     expires_in: json.expires_in ?? 3600,
-  }
-}
-
-export async function exchangeCodeForTokens(
-  input: {
-    clientId: string
-    code: string
-    redirectUri: string
-    verifier: string
-    tokenUrl?: string
-    audience?: string
-    resource?: string
-  },
-  fetcher: typeof fetch = fetch,
-): Promise<{
-  access_token: string
-  refresh_token?: string
-  expires_in?: number
-  scope?: string
-}> {
-  const endpoint = input.tokenUrl || KEYSTONE_TOKEN
-  const targetAudience = input.audience || SYNAPSE_AUDIENCE
-  const response = await fetcher(endpoint, {
-    method: "POST",
-    redirect: "error",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Accept: "application/json",
-      "User-Agent": `opencode/${InstallationVersion}`,
-    },
-    body: new URLSearchParams({
-      grant_type: "authorization_code",
-      client_id: input.clientId,
-      code: input.code,
-      redirect_uri: input.redirectUri,
-      code_verifier: input.verifier,
-      audience: targetAudience,
-    }),
-  })
-  const body = (await response.json().catch(() => ({}))) as {
-    access_token?: string
-    refresh_token?: string
-    expires_in?: number
-    scope?: string
-    error?: string
-  }
-  if (!response.ok || !body.access_token) {
-    throw new Error(`Keystone token exchange failed (${response.status}): ${body.error || "unknown"}`)
-  }
-  return {
-    access_token: body.access_token,
-    refresh_token: body.refresh_token,
-    expires_in: body.expires_in ?? 3600,
-    scope: body.scope,
   }
 }
 
@@ -609,7 +487,7 @@ export async function refreshKeystoneToken(
     expires_in?: number
   }
   if (!response.ok || !body.access_token) {
-    throw new Error(`Keystone token refresh failed (${response.status})`)
+    throw new Error(describeKeystoneFailure("Keystone token refresh failed", response.status, body))
   }
   return {
     access_token: body.access_token,
@@ -1016,14 +894,16 @@ async function waitAtMost<T>(promise: Promise<T | undefined>, ms: number): Promi
 }
 
 interface SynapsePluginOptions {
-  authorizeUrl?: string
   loginUrl?: string
   tokenUrl?: string
-  registerUrl?: string
   inferenceUrl?: string
   audience?: string
-  /** Optional fetch implementation for OAuth registration/token exchange (injectable for tests). */
+  /** #334: Keystone origin for device sign-in. Default: OPENCODE_KEYSTONE_ISSUER, else production. */
+  issuer?: string
+  /** Optional fetch implementation for sign-in, token exchange and refresh (injectable for tests). */
   fetch?: typeof fetch
+  /** #334: wait between device-code polls (injectable for tests). Default Bun.sleep. */
+  sleep?: (ms: number) => Promise<unknown>
   /** Optional loopback port for OAuth callback server (default OAUTH_PORT). */
   oauthPort?: number
   /** Optional browser launcher override (default `open`). */
@@ -1140,6 +1020,7 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
             ...(cred.clientSecret ? { clientSecret: cred.clientSecret } : {}),
             refreshToken: cred.refreshToken,
             expiresAt: String(cred.expiresAt),
+            ...(cred.issuer ? { issuer: cred.issuer } : {}),
           },
         },
       })
@@ -1164,12 +1045,7 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
   // the chat's wait: its new credential is held in memory, the replaced tokens are
   // remembered, it is saved before the lock is released, and the model-list cache is
   // updated in the background.
-  function refreshSynapseCredential(cred: {
-    token: string
-    clientId?: string
-    refreshToken: string
-    clientSecret?: string
-  }): Promise<string | undefined> {
+  function refreshSynapseCredential(cred: SynapseStoredCredential & { refreshToken: string }): Promise<string | undefined> {
     if (synapseCredentialState.refresh) return synapseCredentialState.refresh
     const run = async (): Promise<string | undefined> => {
       try {
@@ -1186,12 +1062,7 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
   }
 
   // Call only while holding the refresh lock.
-  async function refreshLocked(cred: {
-    token: string
-    clientId?: string
-    refreshToken: string
-    clientSecret?: string
-  }): Promise<string | undefined> {
+  async function refreshLocked(cred: SynapseStoredCredential & { refreshToken: string }): Promise<string | undefined> {
     const { replaced } = synapseCredentialState
     // #75: another process may have refreshed while this one waited for the lock. Its rotated
     // refresh token is now the only valid one: spending ours would make Keystone revoke the login.
@@ -1208,20 +1079,27 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
     }
     const source = newer ?? cred
     const clientId = source.clientId || cred.clientId || "ai-office-cli"
-    const clientSecret = source.clientSecret || cred.clientSecret
-    const tokens = await refreshKeystoneToken({
-      clientId,
-      refreshToken: source.refreshToken,
-      clientSecret: clientSecret || process.env[CLIENT_SECRET_ENV] || "",
-      tokenUrl: options?.tokenUrl,
-      audience,
-    })
+    // #334: a device sign-in is the public client `opencode-cli`; any client secret makes Keystone refuse it.
+    const clientSecret = isDeviceClient(clientId) ? undefined : source.clientSecret || cred.clientSecret
+    const issuer = source.issuer || cred.issuer
+    const tokens = await refreshKeystoneToken(
+      {
+        clientId,
+        refreshToken: source.refreshToken,
+        clientSecret: isDeviceClient(clientId) ? undefined : clientSecret || process.env[CLIENT_SECRET_ENV] || "",
+        // The Keystone the credential was signed in at, never a different one from the environment.
+        tokenUrl: options?.tokenUrl ?? keystoneRefreshTokenUrl(issuer),
+        audience,
+      },
+      options?.fetch,
+    )
     const latest = {
       token: tokens.access_token,
       refreshToken: tokens.refresh_token || source.refreshToken,
       expiresAt: Date.now() + (tokens.expires_in ?? 3600) * 1000,
       clientId,
       clientSecret,
+      issuer,
     }
     for (const spent of [cred, source]) {
       replaced.add(spent.token)
@@ -1348,6 +1226,7 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
               expiresAt: Number(meta.expiresAt || (currentAuth.type === "oauth" ? currentAuth.expires : 0)) || undefined,
               clientId: meta.clientId,
               clientSecret: meta.clientSecret,
+              issuer: meta.issuer,
             })
             let activeToken = cred.token
             const refreshToken = cred.refreshToken
@@ -2028,129 +1907,18 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
             const openUrl = options?.openBrowser ?? ((targetUrl: string) => open(targetUrl))
             const brokerKey = resolveBrokerKey()
 
-            // #248: when OPENCODE_KEYSTONE_BROKER_KEY is unset, do NOT fail silently; fall back
-            // automatically to the public-client OAuth PKCE flow (`registerKeystoneClient` ->
-            // `buildAuthorizeUrl` -> callback -> `exchangeCodeForTokens`).
+            // #334: without OPENCODE_KEYSTONE_BROKER_KEY, sign in with the Keystone device grant as the
+            // public client `opencode-cli`. Failures are toasted with Keystone's own reason (#248).
             if (!brokerKey) {
-              let clientId = ""
-              try {
-                const registered = await registerKeystoneClient(redirect, fetcher, options?.registerUrl)
-                clientId = registered.clientId
-              } catch (error) {
-                const detail = reportAuthFailure(error)
-                return {
-                  url: "",
-                  instructions: `Keystone sign-in failed: ${detail}`,
-                  method: "auto" as const,
-                  async callback() {
-                    return { type: "failed" as const }
-                  },
-                }
-              }
-
-              const pkce = await generatePKCE()
-              const state = generateState()
-              const url = buildAuthorizeUrl({
-                clientId,
-                redirectUri: redirect,
-                pkce,
-                state,
-                authorizeUrl: options?.authorizeUrl,
-                audience,
+              return startKeystoneDeviceSignIn({
+                issuer: options?.issuer,
+                audience: options?.audience || resolveSynapseAudience(SYNAPSE_AUDIENCE),
+                fetch: fetcher,
+                sleep: options?.sleep,
+                openUrl,
+                save: saveSynapseCredential,
+                reportFailure: reportAuthFailure,
               })
-
-              let server: ReturnType<typeof createServer> | undefined
-              const callbackPromise = new Promise<{ code: string }>((resolve, reject) => {
-                server = createServer((req, res) => {
-                  const reqUrl = new URL(req.url || "/", `http://127.0.0.1:${port}`)
-                  if (reqUrl.pathname !== OAUTH_REDIRECT_PATH) return
-
-                  const queryError = reqUrl.searchParams.get("error")
-                  const queryErrorDescription = reqUrl.searchParams.get("error_description")
-                  if (queryError) {
-                    res.writeHead(200, { "Content-Type": "text/html" })
-                    res.end(
-                      OauthCallbackPage.error(queryErrorDescription || queryError, { provider: "Keystone (Synapse)" }),
-                    )
-                    reject(new Error(queryErrorDescription || queryError))
-                    return
-                  }
-
-                  const returnedState = reqUrl.searchParams.get("state")
-                  if (returnedState !== state) {
-                    res.writeHead(400, { "Content-Type": "text/html" })
-                    res.end(
-                      OauthCallbackPage.error("OAuth state mismatch. Please try again.", { provider: "Keystone (Synapse)" }),
-                    )
-                    reject(new Error("OAuth state mismatch"))
-                    return
-                  }
-
-                  const code = reqUrl.searchParams.get("code")
-                  if (!code) {
-                    res.writeHead(400, { "Content-Type": "text/html" })
-                    res.end(OauthCallbackPage.error("Missing authorization code.", { provider: "Keystone (Synapse)" }))
-                    reject(new Error("Missing authorization code"))
-                    return
-                  }
-
-                  res.writeHead(200, { "Content-Type": "text/html" })
-                  res.end(OauthCallbackPage.success({ provider: "Keystone (Synapse)" }))
-                  resolve({ code })
-                })
-
-                server.on("error", (err) => reject(err))
-                server.listen(port, "127.0.0.1")
-              })
-              callbackPromise.catch(() => undefined)
-
-              await openUrl(url).catch(() => undefined)
-
-              return {
-                url,
-                instructions: "Sign in with your Alterspective account in the browser.",
-                method: "auto" as const,
-                async callback() {
-                  try {
-                    const { code } = await callbackPromise
-                    const tokens = await exchangeCodeForTokens(
-                      {
-                        clientId,
-                        code,
-                        redirectUri: redirect,
-                        verifier: pkce.verifier,
-                        tokenUrl: options?.tokenUrl,
-                        audience,
-                      },
-                      fetcher,
-                    )
-                    const expiresAt = Date.now() + (tokens.expires_in ?? 3600) * 1000
-                    await saveSynapseCredential({
-                      token: tokens.access_token,
-                      refreshToken: tokens.refresh_token || "",
-                      expiresAt,
-                      clientId,
-                    })
-                    return {
-                      type: "success" as const,
-                      provider: "synapse",
-                      key: tokens.access_token,
-                      metadata: {
-                        clientId,
-                        clientSecret: "",
-                        refreshToken: tokens.refresh_token || "",
-                        expiresAt: String(expiresAt),
-                      },
-                    }
-                  } catch (error) {
-                    reportAuthFailure(error)
-                    return { type: "failed" as const }
-                  } finally {
-                    const listener = server
-                    setTimeout(() => listener?.close(), 5000)
-                  }
-                },
-              }
             }
 
             const nonce = generateState()
