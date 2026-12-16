@@ -81,16 +81,7 @@ const keystoneOAuth: IntegrationOAuthMethodRegistration = {
               signal.addEventListener("abort", () => cancelled.abort(), { once: true })
               const res = await (flow.callback as (code?: string) => Promise<any>)()
               if (res.type !== "success") throw new Error(failure ?? "Keystone SSO sign-in failed")
-              const token = "key" in res && typeof res.key === "string" ? res.key : ""
-              const meta = ("metadata" in res && res.metadata ? res.metadata : {}) as Record<string, string>
-              return Credential.OAuth.make({
-                type: "oauth",
-                methodID: ssoMethodID,
-                access: token,
-                refresh: meta.refreshToken || "",
-                expires: Number(meta.expiresAt || Date.now() + 3600_000),
-                metadata: meta,
-              })
+              return signInCredential(res)
             },
             catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
           }),
@@ -98,6 +89,19 @@ const keystoneOAuth: IntegrationOAuthMethodRegistration = {
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }),
+}
+
+/** The V2 credential for a successful legacy sign-in result (`key` + string `metadata`). */
+function signInCredential(res: { key?: unknown; metadata?: unknown }) {
+  const meta = (res.metadata ?? {}) as Record<string, string>
+  return Credential.OAuth.make({
+    type: "oauth",
+    methodID: ssoMethodID,
+    access: typeof res.key === "string" ? res.key : "",
+    refresh: meta.refreshToken || "",
+    expires: Number(meta.expiresAt || Date.now() + 3600_000),
+    metadata: meta,
+  })
 }
 
 /**
