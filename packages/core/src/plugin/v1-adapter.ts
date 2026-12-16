@@ -32,7 +32,7 @@ export function fromLegacyV1Plugin(id: string, fn: V1PluginFn) {
           set: async (req: { path?: { id?: string }; body?: unknown }) => {
             const providerId = req?.path?.id || SYNAPSE_PROVIDER_ID
             await writeAuthJsonEntry(providerId, req?.body, { fromRefresh: true })
-            // #334: keep the V2 credential on the rotated tokens too (device tokens live ~5 minutes).
+            // #334: keep the V2 credential on the rotated tokens too (device tokens live about an hour).
             if (providerId === SYNAPSE_PROVIDER_ID && Option.isSome(credentials)) {
               await Effect.runPromiseWith(runtime)(syncRefreshedSynapseCredential(credentials.value)).catch(() => undefined)
             }

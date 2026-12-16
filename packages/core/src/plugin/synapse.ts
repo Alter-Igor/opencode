@@ -482,7 +482,8 @@ export async function refreshKeystoneToken(
       grant_type: "refresh_token",
       client_id: input.clientId,
       refresh_token: input.refreshToken,
-      audience: targetAudience,
+      // #334: a device (public) client's refresh carries only grant_type, client_id and refresh_token.
+      ...(isDeviceClient(input.clientId) ? {} : { audience: targetAudience }),
       ...(input.clientSecret ? { client_secret: input.clientSecret } : {}),
     }),
   })
@@ -909,6 +910,8 @@ interface SynapsePluginOptions {
   fetch?: typeof fetch
   /** #334: wait between device-code polls (injectable for tests). Default Bun.sleep. */
   sleep?: (ms: number) => Promise<unknown>
+  /** #334: cancels a device sign-in: the wait, the request in flight and the save. */
+  signal?: AbortSignal
   /** Optional loopback port for OAuth callback server (default OAUTH_PORT). */
   oauthPort?: number
   /** Optional browser launcher override (default `open`). */
@@ -1922,6 +1925,7 @@ export async function SynapseAuthPlugin(input: PluginInput, options?: SynapsePlu
                 audience: restAudience,
                 fetch: fetcher,
                 sleep: options?.sleep,
+                signal: options?.signal,
                 openUrl,
                 save: saveSynapseCredential,
                 reportFailure: reportAuthFailure,

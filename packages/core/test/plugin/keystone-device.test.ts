@@ -161,7 +161,7 @@ describe("pollDeviceToken", () => {
       oauthError(400, "slow_down"),
       oauthError(400, "authorization_pending"),
       oauthError(400, "slow_down"),
-      () => Response.json({ access_token: "at", expires_in: 300 }),
+      () => Response.json({ access_token: "at", refresh_token: "rt", expires_in: 300 }),
     ])
     await pollDeviceToken({ issuer: ISSUER, clientId: "opencode-cli", device }, { ...clock, fetch: r.fetch })
     expect(clock.sleeps).toEqual([5000, 10_000, 10_000, 15_000])
@@ -202,7 +202,7 @@ describe("pollDeviceToken", () => {
         throw new TypeError("network down")
       },
       () => new Response("bad gateway", { status: 502 }),
-      () => Response.json({ access_token: "at", expires_in: 300 }),
+      () => Response.json({ access_token: "at", refresh_token: "rt", expires_in: 300 }),
     ])
     const tokens = await pollDeviceToken({ issuer: ISSUER, clientId: "opencode-cli", device }, { ...virtualTime(), fetch: r.fetch })
     expect(tokens.access_token).toBe("at")
@@ -317,7 +317,7 @@ describe("#334: /connect device sign-in through SynapseAuthPlugin", () => {
     }
   })
 
-  test("a device credential refresh never sends a client secret or scope, and uses its own issuer", async () => {
+  test("a device credential refresh sends only grant_type, client_id and refresh_token, to its own issuer", async () => {
     const previous = {
       auth: process.env.OPENCODE_AUTH_CONTENT,
       secret: process.env[CLIENT_SECRET_ENV],
@@ -362,12 +362,12 @@ describe("#334: /connect device sign-in through SynapseAuthPlugin", () => {
       expect(keystone.calls).toHaveLength(1)
       expect(keystone.calls[0].url).toBe(`${ISSUER}/api/oidc/token`)
       expect(keystone.calls[0].headers.has("authorization")).toBe(false)
-      const body = keystone.calls[0].body
-      expect(body.get("grant_type")).toBe("refresh_token")
-      expect(body.get("client_id")).toBe("opencode-cli")
-      expect(body.get("refresh_token")).toBe(`rt-${nonce}`)
-      expect(body.has("client_secret")).toBe(false)
-      expect(body.has("scope")).toBe(false)
+      // Keystone's device refresh refuses scope / client_secret / Authorization; anything else is noise.
+      expect(Object.fromEntries(keystone.calls[0].body)).toEqual({
+        grant_type: "refresh_token",
+        client_id: "opencode-cli",
+        refresh_token: `rt-${nonce}`,
+      })
       expect(chatAuth).toEqual([`Bearer ${fresh}`])
       expect(saved[0].body.metadata).toMatchObject({ clientId: "opencode-cli", issuer: ISSUER })
       expect(saved[0].body.metadata.clientSecret).toBeUndefined()

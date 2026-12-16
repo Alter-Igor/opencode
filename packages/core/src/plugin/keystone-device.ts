@@ -18,6 +18,9 @@ const SLOW_DOWN_STEP_S = 5
 const DEFAULT_INTERVAL_S = 5
 const DEFAULT_EXPIRES_S = 600
 const MAX_DESCRIPTION_CHARS = 300
+// A hung Keystone request must not outlive the code or a cancel.
+const REQUEST_TIMEOUT_MS = 15_000
+const CANCELLED_MESSAGE = "sign-in cancelled"
 
 export interface DeviceAuthorization {
   deviceCode: string
@@ -32,15 +35,18 @@ export interface DeviceAuthorization {
 
 export interface DeviceTokens {
   access_token: string
-  refresh_token?: string
+  refresh_token: string
   expires_in: number
   scope?: string
 }
 
 export interface DevicePollDeps {
   fetch?: typeof fetch
+  /** Default: Bun.sleep, or a sleep that `signal` cuts short. */
   sleep?: (ms: number) => Promise<unknown>
   now?: () => number
+  /** Aborting it stops the wait, the request in flight, and the save. */
+  signal?: AbortSignal
 }
 
 /** The credential a completed device sign-in leaves behind. */
@@ -117,13 +123,17 @@ export function describeKeystoneFailure(action: string, status: number, body: un
 export async function startDeviceAuthorization(
   input: { issuer: string; clientId: string; audience: string; scope: string },
   fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<DeviceAuthorization> {
   // Exactly these three fields: an Authorization header or a client secret makes Keystone refuse it.
   const response = await fetcher(keystoneEndpoints(input.issuer).device, {
     method: "POST",
     redirect: "error",
+    signal: requestSignal(signal),
     headers: formHeaders(),
     body: new URLSearchParams({ client_id: input.clientId, audience: input.audience, scope: input.scope }),
+  }).catch(() => {
+    throw new Error(signal?.aborted ? CANCELLED_MESSAGE : "Keystone did not answer; try again shortly")
   })
   const body = await readJson(response)
   if (response.status === 429) {
@@ -131,7 +141,7 @@ export async function startDeviceAuthorization(
     throw new Error(`Keystone is rate limiting sign-in; try again${wait ? ` in ${wait} s` : " shortly"}`)
   }
   if (!response.ok) throw new Error(describeKeystoneFailure("Keystone device sign-in could not start", response.status, body))
-  return parseDeviceAuthorization(body)
+  return parseDeviceAuthorization(body, input.issuer)
 }
 
 /** Polls the token endpoint until the person confirms the code, declines it, or it expires. */
@@ -139,14 +149,16 @@ export async function pollDeviceToken(
   input: { issuer: string; clientId: string; device: DeviceAuthorization },
   deps: DevicePollDeps = {},
 ): Promise<DeviceTokens> {
-  const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms))
+  const signal = deps.signal
+  const sleep = deps.sleep ?? ((ms: number) => (signal ? abortableSleep(ms, signal) : Bun.sleep(ms)))
   const now = deps.now ?? Date.now
   const deadline = now() + input.device.expiresIn * 1000
   let interval = input.device.interval
   while (true) {
     await sleep(interval * 1000)
+    if (signal?.aborted) throw new Error(CANCELLED_MESSAGE)
     if (now() >= deadline) throw new Error(EXPIRED_MESSAGE)
-    const step = await requestDeviceToken(input, deps.fetch ?? fetch)
+    const step = await requestDeviceToken(input, deps.fetch ?? fetch, signal)
     if (step.type === "tokens") return step.tokens
     if (step.type === "failed") throw new Error(step.message)
     if (step.type === "slow_down") interval += SLOW_DOWN_STEP_S
@@ -155,7 +167,7 @@ export async function pollDeviceToken(
 
 /** Waits `ms`, or rejects as soon as `signal` aborts (a cancelled sign-in stops polling). */
 export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(new Error("sign-in cancelled"))
+  if (signal.aborted) return Promise.reject(new Error(CANCELLED_MESSAGE))
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       signal.removeEventListener("abort", onAbort)
@@ -163,7 +175,7 @@ export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
     }, ms)
     const onAbort = () => {
       clearTimeout(timer)
-      reject(new Error("sign-in cancelled"))
+      reject(new Error(CANCELLED_MESSAGE))
     }
     signal.addEventListener("abort", onAbort, { once: true })
   })
@@ -215,6 +227,7 @@ async function beginDeviceSignIn(deps: DeviceSignInDeps) {
   const device = await startDeviceAuthorization(
     { issuer, clientId: KEYSTONE_DEVICE_CLIENT_ID, audience: deps.audience, scope: KEYSTONE_DEVICE_SCOPE },
     deps.fetch,
+    deps.signal,
   )
   return { issuer, device }
 }
@@ -222,9 +235,11 @@ async function beginDeviceSignIn(deps: DeviceSignInDeps) {
 async function completeDeviceSignIn(deps: DeviceSignInDeps, issuer: string, device: DeviceAuthorization) {
   try {
     const tokens = await pollDeviceToken({ issuer, clientId: KEYSTONE_DEVICE_CLIENT_ID, device }, deps)
+    // A cancel that lands while the last poll is in flight still wins: nothing is saved.
+    if (deps.signal?.aborted) throw new Error(CANCELLED_MESSAGE)
     const cred = {
       token: tokens.access_token,
-      refreshToken: tokens.refresh_token ?? "",
+      refreshToken: tokens.refresh_token,
       expiresAt: (deps.now ?? Date.now)() + tokens.expires_in * 1000,
       clientId: KEYSTONE_DEVICE_CLIENT_ID,
       issuer,
@@ -242,7 +257,8 @@ async function completeDeviceSignIn(deps: DeviceSignInDeps, issuer: string, devi
       },
     }
   } catch (error) {
-    deps.reportFailure(error)
+    // A cancel is the person's choice, not a failure to report.
+    if (!deps.signal?.aborted) deps.reportFailure(error)
     return { type: "failed" as const }
   }
 }
@@ -258,14 +274,17 @@ type PollStep =
 async function requestDeviceToken(
   input: { issuer: string; clientId: string; device: DeviceAuthorization },
   fetcher: typeof fetch,
+  signal: AbortSignal | undefined,
 ): Promise<PollStep> {
   const response = await fetcher(keystoneEndpoints(input.issuer).token, {
     method: "POST",
     redirect: "error",
+    signal: requestSignal(signal),
     headers: formHeaders(),
     body: new URLSearchParams({ grant_type: DEVICE_GRANT, client_id: input.clientId, device_code: input.device.deviceCode }),
   }).catch(() => undefined)
-  // A dropped connection or a Keystone outage is transient: keep polling until the code expires.
+  if (signal?.aborted) throw new Error(CANCELLED_MESSAGE)
+  // A dropped connection, a timeout or a Keystone outage is transient: keep polling until the code expires.
   if (!response || response.status >= 500) return { type: "pending" }
   const body = await readJson(response)
   const fields = oauthError(body)
@@ -279,11 +298,15 @@ function tokensStep(body: Record<string, unknown>): PollStep {
   if (typeof body.access_token !== "string" || body.access_token === "") {
     return { type: "failed", message: "Keystone answered without an access token" }
   }
+  // Without a refresh token the sign-in would stop working when the access token expires.
+  if (typeof body.refresh_token !== "string" || body.refresh_token === "") {
+    return { type: "failed", message: "Keystone answered without a refresh token (offline_access); ask an administrator" }
+  }
   return {
     type: "tokens",
     tokens: {
       access_token: body.access_token,
-      refresh_token: typeof body.refresh_token === "string" && body.refresh_token ? body.refresh_token : undefined,
+      refresh_token: body.refresh_token,
       expires_in: positiveNumber(body.expires_in) ?? 300,
       scope: typeof body.scope === "string" ? body.scope : undefined,
     },
@@ -297,10 +320,10 @@ function deviceFailureMessage(status: number, fields: { error?: string; descript
   return fields.description ? `${fields.description} (${code})` : `Keystone refused the sign-in (${code})`
 }
 
-function parseDeviceAuthorization(body: Record<string, unknown>): DeviceAuthorization {
+function parseDeviceAuthorization(body: Record<string, unknown>, issuer: string): DeviceAuthorization {
   const deviceCode = body.device_code
   const userCode = body.user_code
-  const verificationUri = webUrl(body.verification_uri)
+  const verificationUri = issuerPage(body.verification_uri, issuer)
   if (typeof deviceCode !== "string" || !deviceCode || typeof userCode !== "string" || !userCode || !verificationUri) {
     throw new Error("Keystone device sign-in returned an incomplete answer")
   }
@@ -308,17 +331,22 @@ function parseDeviceAuthorization(body: Record<string, unknown>): DeviceAuthoriz
     deviceCode,
     userCode,
     verificationUri,
-    verificationUriComplete: webUrl(body.verification_uri_complete),
+    verificationUriComplete: issuerPage(body.verification_uri_complete, issuer),
     expiresIn: positiveNumber(body.expires_in) ?? DEFAULT_EXPIRES_S,
     interval: positiveNumber(body.interval) ?? DEFAULT_INTERVAL_S,
   }
 }
 
-// Only http(s) pages are opened in the browser.
-function webUrl(value: unknown): string | undefined {
+// Only a page on the issuer itself is opened in the browser (the issuer is https, or http on loopback).
+function issuerPage(value: unknown, issuer: string): string | undefined {
   if (typeof value !== "string") return undefined
   const url = URL.parse(value)
-  return url && (url.protocol === "https:" || url.protocol === "http:") ? url.href : undefined
+  return url && url.origin === URL.parse(issuer)?.origin ? url.href : undefined
+}
+
+function requestSignal(signal: AbortSignal | undefined): AbortSignal {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
 
 function oauthError(body: unknown): { error?: string; description?: string } {

@@ -351,7 +351,7 @@ export async function writeAuthJsonEntry(
       const allReplaced = Array.from(
         new Set([...prevReplaced, ...(prevToken ? [prevToken] : []), ...(prevRefresh ? [prevRefresh] : [])]),
       )
-      // #334: device tokens rotate every few minutes, so the list is bounded: the sign-in's own pair
+      // #334: device tokens rotate at least hourly, so the list is bounded: the sign-in's own pair
       // (a V2 credential that was never synced still holds it) plus the newest ones.
       const replacedTokens =
         allReplaced.length > MAX_REPLACED_TOKENS
