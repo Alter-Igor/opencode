@@ -8,6 +8,7 @@ import { Integration } from "../../integration.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import type { PluginInternal } from "../internal.js"
+import { isDeviceClient, revokeKeystoneToken } from "../keystone-device.js"
 import {
   SYNAPSE_AUTO_MODEL,
   SYNAPSE_FALLBACK_MODELS,
@@ -43,6 +44,10 @@ const keystoneOAuth: IntegrationOAuthMethodRegistration = {
     Effect.tryPromise({
       try: async () => {
         const { SynapseAuthPlugin } = await import("../synapse.js")
+        // #334: the toast stub below shows nothing here, so keep Keystone's reason for the thrown error,
+        // and stop the device-code polling when the person cancels the attempt.
+        let failure: string | undefined
+        const cancelled = new AbortController()
         const hooks = await SynapseAuthPlugin({
           directory: process.cwd(),
           client: {
@@ -55,30 +60,28 @@ const keystoneOAuth: IntegrationOAuthMethodRegistration = {
             tui: { showToast: async () => ({}) },
             app: { log: async () => ({}) },
           },
-        } as any)
+        } as any, {
+          notify: (message) => {
+            failure = message
+          },
+          signal: cancelled.signal,
+        })
         const oauthMethod = hooks.auth?.methods.find((m) => m.type === "oauth")
         if (!oauthMethod || oauthMethod.type !== "oauth") {
           throw new Error("Synapse OAuth method unavailable")
         }
         const flow = await oauthMethod.authorize()
+        if (!flow.url) throw new Error(failure ?? flow.instructions)
         return {
           mode: "auto" as const,
           url: flow.url,
           instructions: flow.instructions,
           callback: Effect.tryPromise({
-            try: async () => {
+            try: async (signal) => {
+              signal.addEventListener("abort", () => cancelled.abort(), { once: true })
               const res = await (flow.callback as (code?: string) => Promise<any>)()
-              if (res.type !== "success") throw new Error("Keystone SSO sign-in failed")
-              const token = "key" in res && typeof res.key === "string" ? res.key : ""
-              const meta = ("metadata" in res && res.metadata ? res.metadata : {}) as Record<string, string>
-              return Credential.OAuth.make({
-                type: "oauth",
-                methodID: ssoMethodID,
-                access: token,
-                refresh: meta.refreshToken || "",
-                expires: Number(meta.expiresAt || Date.now() + 3600_000),
-                metadata: meta,
-              })
+              if (res.type !== "success") throw new Error(failure ?? "Keystone SSO sign-in failed")
+              return signInCredential(res)
             },
             catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
           }),
@@ -86,6 +89,56 @@ const keystoneOAuth: IntegrationOAuthMethodRegistration = {
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }),
+}
+
+/** The V2 credential for a successful legacy sign-in result (`key` + string `metadata`). */
+function signInCredential(res: { key?: unknown; metadata?: unknown }) {
+  const meta = (res.metadata ?? {}) as Record<string, string>
+  return Credential.OAuth.make({
+    type: "oauth",
+    methodID: ssoMethodID,
+    access: typeof res.key === "string" ? res.key : "",
+    refresh: meta.refreshToken || "",
+    expires: Number(meta.expiresAt || Date.now() + 3600_000),
+    metadata: meta,
+  })
+}
+
+/**
+ * #334: after the legacy plugin refreshes the stored sign-in (auth.json), move the active V2
+ * credential to the rotated tokens as well, so both stores agree and nothing later starts from a
+ * spent refresh token. Device access tokens live about an hour, so this runs at least hourly. Only a
+ * refresh successor of the active credential is copied; a different login is left alone.
+ */
+export const syncRefreshedSynapseCredential = Effect.fn("SynapseProvider.syncRefreshed")(function* (
+  credentials: Credential.Interface,
+) {
+  const active = (yield* credentials.list(integrationID)).at(-1)
+  if (active?.value.type !== "oauth") return
+  const stored = yield* Effect.promise(() => readStoredSynapseCredential().catch(() => undefined))
+  if (!isSynapseRefreshSuccessor(stored, active.value)) return
+  const expires = Math.floor(stored.expiresAt ?? active.value.expires)
+  yield* credentials.update(active.id, {
+    value: Credential.OAuth.make({
+      type: "oauth",
+      methodID: active.value.methodID,
+      access: stored.token,
+      refresh: stored.refreshToken,
+      expires,
+      metadata: { ...active.value.metadata, refreshToken: stored.refreshToken, expiresAt: String(expires) },
+    }),
+  })
+})
+
+/**
+ * #334: clears the stored Synapse sign-in. For a device sign-in it also starts the revoke of its
+ * refresh token family at Keystone and returns it unawaited (wrapped, so clearing never waits on Keystone).
+ */
+export async function clearStoredSynapseSignIn(revoke: typeof revokeKeystoneToken = revokeKeystoneToken) {
+  const removed = await readStoredSynapseCredential().catch(() => undefined)
+  await writeAuthJsonEntry(SYNAPSE_PROVIDER_ID, undefined).catch(() => undefined)
+  if (!removed?.refreshToken || !isDeviceClient(removed.clientId)) return undefined
+  return { revoked: revoke({ issuer: removed.issuer, clientId: removed.clientId, token: removed.refreshToken }) }
 }
 
 export const SynapseProviderPlugin = define({
@@ -304,7 +357,18 @@ export const SynapseProviderPlugin = define({
           Stream.runForEach((event) =>
             Effect.gen(function* () {
               if (event.data.credentialID === null && persistAuthFile) {
-                yield* Effect.promise(() => writeAuthJsonEntry(SYNAPSE_PROVIDER_ID, undefined).catch(() => undefined))
+                const revoking = yield* Effect.promise(() => clearStoredSynapseSignIn())
+                // The revoke runs on (10 s cap) while the provider reloads; its outcome is logged.
+                if (revoking) {
+                  yield* Effect.promise(() => revoking.revoked).pipe(
+                    Effect.flatMap((revoked) =>
+                      revoked
+                        ? Effect.logInfo("synapse sign-out: Keystone revoked the device refresh token")
+                        : Effect.logWarning("synapse sign-out: Keystone did not confirm the device refresh token revoke"),
+                    ),
+                    Effect.forkScoped,
+                  )
+                }
               }
               yield* refreshApiKey
               yield* ctx.provider.reload()

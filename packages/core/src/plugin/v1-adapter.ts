@@ -16,6 +16,7 @@ import {
   writeAuthJsonEntry,
 } from "./synapse-models.js"
 import { SYNAPSE_DEFAULT_INFERENCE_URL } from "./synapse.js"
+import { syncRefreshedSynapseCredential } from "./provider/synapse.js"
 
 export type V1PluginFn = (input: PluginInput) => Promise<Hooks>
 
@@ -25,11 +26,16 @@ export function fromLegacyV1Plugin(id: string, fn: V1PluginFn) {
     effect: Effect.fn(function* (ctx) {
       const scope = yield* Scope.Scope
       const runtime = yield* Effect.context<never>()
+      const credentials = yield* Effect.serviceOption(Credential.Service)
       const clientStub = {
         auth: {
           set: async (req: { path?: { id?: string }; body?: unknown }) => {
             const providerId = req?.path?.id || SYNAPSE_PROVIDER_ID
             await writeAuthJsonEntry(providerId, req?.body, { fromRefresh: true })
+            // #334: keep the V2 credential on the rotated tokens too (device tokens live about an hour).
+            if (providerId === SYNAPSE_PROVIDER_ID && Option.isSome(credentials)) {
+              await Effect.runPromiseWith(runtime)(syncRefreshedSynapseCredential(credentials.value)).catch(() => undefined)
+            }
             return {}
           },
         },
@@ -459,7 +465,6 @@ export function fromLegacyV1Plugin(id: string, fn: V1PluginFn) {
 
       if (hooks.auth?.loader) {
         const authHook = hooks.auth
-        const credentials = yield* Effect.serviceOption(Credential.Service)
         let lastBearerKey: string | undefined
         const getAuth = async () => {
           const stored = await readStoredSynapseCredential().catch(() => undefined)
@@ -485,6 +490,7 @@ export function fromLegacyV1Plugin(id: string, fn: V1PluginFn) {
                     expiresAt: stored.expiresAt ? String(stored.expiresAt) : undefined,
                     clientId: stored.clientId,
                     clientSecret: stored.clientSecret,
+                    issuer: stored.issuer,
                   },
                 } as any
               }
@@ -514,6 +520,7 @@ export function fromLegacyV1Plugin(id: string, fn: V1PluginFn) {
                 expiresAt: stored.expiresAt ? String(stored.expiresAt) : undefined,
                 clientId: stored.clientId,
                 clientSecret: stored.clientSecret,
+                issuer: stored.issuer,
               },
             } as any
           }
