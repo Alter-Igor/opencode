@@ -26,7 +26,7 @@ ARG GH_VERSION=2.62.0
 #   docker build --build-arg GIT_SHA=$(git rev-parse HEAD) ...
 ARG GIT_SHA=unknown
 LABEL org.opencontainers.image.revision=$GIT_SHA \
-      org.opencontainers.image.source=https://github.com/Alter-Igor/opencode
+      org.opencontainers.image.source=https://github.com/Alterspective-Engine/opencode
 RUN apt-get update \
   && apt-get install -y --no-install-recommends git ripgrep ca-certificates curl nftables procps \
   && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \

@@ -5,6 +5,7 @@ import path from "path"
 import {
   OPENCODEALT_LATEST_RELEASE_URL,
   OPENCODEALT_RELEASES_URL,
+  githubToken,
   isNewerOpencodealt,
   isOpencodealt,
   latestOpencodealt,
@@ -45,6 +46,40 @@ describe("installation (opencodealt #90, #97)", () => {
       globalThis.fetch = previousFetch
       if (before === undefined) delete process.env["OPENCODEALT_RELEASE_CHANNEL"]
       else process.env["OPENCODEALT_RELEASE_CHANNEL"] = before
+    }
+  })
+
+  test("a release lookup carries a GitHub token, because the repo is internal (#338)", async () => {
+    expect(await githubToken({ GITHUB_TOKEN: " t1 " }, async () => "from-gh")).toBe("t1")
+    expect(await githubToken({ GH_TOKEN: "t2" }, async () => "from-gh")).toBe("t2")
+    expect(await githubToken({}, async () => "from-gh")).toBe("from-gh")
+    expect(await githubToken({}, async () => undefined)).toBeUndefined()
+
+    const before = { channel: process.env["OPENCODEALT_RELEASE_CHANNEL"], token: process.env["GITHUB_TOKEN"] }
+    process.env["OPENCODEALT_RELEASE_CHANNEL"] = "stable"
+    process.env["GITHUB_TOKEN"] = "test-token"
+    const previousFetch = globalThis.fetch
+    const auth: (string | null)[] = []
+    globalThis.fetch = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        auth.push(new Headers(init?.headers).get("authorization"))
+        return Response.json({ tag_name: "opencodealt-v1.18.31-alt.7" })
+      },
+      { preconnect: previousFetch.preconnect },
+    )
+    try {
+      expect(await latestOpencodealt("1.18.31-alt.6")).toBe("1.18.31-alt.7")
+      expect(auth).toEqual(["Bearer test-token"])
+      expect(OPENCODEALT_LATEST_RELEASE_URL.startsWith("https://api.github.com/repos/Alterspective-Engine/opencode/")).toBe(true)
+    } finally {
+      globalThis.fetch = previousFetch
+      for (const [key, value] of [
+        ["OPENCODEALT_RELEASE_CHANNEL", before.channel],
+        ["GITHUB_TOKEN", before.token],
+      ] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
     }
   })
 

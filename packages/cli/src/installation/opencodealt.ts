@@ -59,7 +59,7 @@ const semver = {
 }
 
 export const OPENCODEALT_CHANNEL = "opencodealt"
-export const OPENCODEALT_REPO = "Alter-Igor/opencode"
+export const OPENCODEALT_REPO = "Alterspective-Engine/opencode"
 export const OPENCODEALT_TAG_PREFIX = "opencodealt-v"
 export const OPENCODEALT_LATEST_RELEASE_URL = `https://api.github.com/repos/${OPENCODEALT_REPO}/releases/latest`
 export const OPENCODEALT_RELEASES_URL = `https://api.github.com/repos/${OPENCODEALT_REPO}/releases?per_page=30`
@@ -104,9 +104,11 @@ export function isNewerOpencodealt(candidate: string, current: string) {
 
 export async function latestOpencodealt(currentVersion?: string, execPath = process.execPath): Promise<string> {
   const channel = readOpencodealtChannel(execPath)
+  const token = await githubToken()
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "User-Agent": `opencodealt/${currentVersion || "0.0.0"}`,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
   }
   if (channel === "edge") {
     try {
@@ -127,6 +129,26 @@ export async function latestOpencodealt(currentVersion?: string, execPath = proc
   return opencodealtVersion(data.tag_name)
 }
 
+// The repo is internal (#338), so GitHub answers 404 to a release lookup that carries no token.
+// The token goes only to the api.github.com release URLs above and is never logged.
+export async function githubToken(env: Record<string, string | undefined> = process.env, fromGh = ghAuthToken) {
+  return env["GITHUB_TOKEN"]?.trim() || env["GH_TOKEN"]?.trim() || fromGh()
+}
+
+async function ghAuthToken() {
+  const gh = Bun.which("gh")
+  if (!gh) return undefined
+  const proc = Bun.spawn([gh, "auth", "token", "--hostname", "github.com"], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: 5_000,
+    windowsHide: true,
+  })
+  const out = (await new Response(proc.stdout).text()).trim()
+  return (await proc.exited) === 0 && out ? out : undefined
+}
+
 export function opencodealtInstallCommand(
   execPath = process.execPath,
   env: Record<string, string | undefined> = process.env,
@@ -144,6 +166,7 @@ export const Opencodealt = {
   installCommand: opencodealtInstallCommand,
   enabled: isOpencodealt,
   latest: latestOpencodealt,
+  githubToken,
   readChannel: readOpencodealtChannel,
   newestVersion: newestOpencodealtVersion,
   isNewer: isNewerOpencodealt,

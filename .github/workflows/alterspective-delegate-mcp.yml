@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   bridge:
-    if: github.repository == 'Alter-Igor/opencode'
+    if: contains(fromJSON('["Alter-Igor/opencode","Alterspective-Engine/opencode"]'), github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:

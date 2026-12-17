@@ -10,8 +10,8 @@ name: alterspective-fast-cycle
 #          named `full` passes only when every shard passed. No `--parallel` inside a shard: each
 #          worker would apply its own CLI child cap (#106, test/lib/cli-process.ts) and
 #          oversubscribe the 4-vCPU runner.
-# A merge queue would run `full` speculatively before landing, but merge queues need an
-# organisation-owned repository and this fork is user-owned.
+# A merge queue would run `full` speculatively before landing. It needs an organisation-owned
+# repository, which this is since the move to Alterspective-Engine (#338).
 on:
   pull_request:
   push:
@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   fast:
-    if: github.repository == 'Alter-Igor/opencode' && github.event_name == 'pull_request'
+    if: contains(fromJSON('["Alter-Igor/opencode","Alterspective-Engine/opencode"]'), github.repository) && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -49,7 +49,7 @@ jobs:
 
   full-shard:
     name: full shard ${{ matrix.shard }}/4
-    if: github.repository == 'Alter-Igor/opencode'
+    if: contains(fromJSON('["Alter-Igor/opencode","Alterspective-Engine/opencode"]'), github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -76,7 +76,7 @@ jobs:
 
   # One result for `integrate` to read. Runs even when a shard fails or is cancelled, and fails then.
   full:
-    if: always() && github.repository == 'Alter-Igor/opencode'
+    if: always() && contains(fromJSON('["Alter-Igor/opencode","Alterspective-Engine/opencode"]'), github.repository)
     needs: full-shard
     runs-on: ubuntu-latest
     timeout-minutes: 5
