@@ -5,6 +5,7 @@ import path from "path"
 import {
   OPENCODEALT_LATEST_RELEASE_URL,
   OPENCODEALT_RELEASES_URL,
+  githubTokens,
   isNewerOpencodealt,
   isOpencodealt,
   latestOpencodealt,
@@ -38,9 +39,48 @@ describe("installation (opencodealt #90, #97)", () => {
       { preconnect: previousFetch.preconnect },
     )
     try {
-      const result = await latestOpencodealt("1.18.31-alt.6")
+      const result = await latestOpencodealt("1.18.31-alt.6", undefined, [])
       expect(result).toBe("1.18.31-alt.7")
       expect(calls).toEqual([OPENCODEALT_LATEST_RELEASE_URL])
+    } finally {
+      globalThis.fetch = previousFetch
+      if (before === undefined) delete process.env["OPENCODEALT_RELEASE_CHANNEL"]
+      else process.env["OPENCODEALT_RELEASE_CHANNEL"] = before
+    }
+  })
+
+  test("token sources come in order, without blanks or repeats (#338)", async () => {
+    expect(await githubTokens({ GITHUB_TOKEN: " t1 ", GH_TOKEN: "t2" }, async () => "t2")).toEqual(["t1", "t2"])
+    expect(await githubTokens({ GH_TOKEN: "" }, async () => "from-gh")).toEqual(["from-gh"])
+    expect(await githubTokens({}, async () => undefined)).toEqual([])
+  })
+
+  test("a refused token falls through to the next one, then to no token (#338)", async () => {
+    const before = process.env["OPENCODEALT_RELEASE_CHANNEL"]
+    process.env["OPENCODEALT_RELEASE_CHANNEL"] = "stable"
+    const previousFetch = globalThis.fetch
+    const auth: (string | null)[] = []
+    const accept = new Set<string | null>()
+    globalThis.fetch = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const header = new Headers(init?.headers).get("authorization")
+        auth.push(header)
+        if (!accept.has(header)) return new Response("", { status: header ? 401 : 404 })
+        return Response.json({ tag_name: "opencodealt-v1.18.31-alt.7" })
+      },
+      { preconnect: previousFetch.preconnect },
+    )
+    try {
+      accept.add("Bearer good")
+      expect(await latestOpencodealt("1.18.31-alt.6", undefined, ["stale", "good"])).toBe("1.18.31-alt.7")
+      expect(auth).toEqual(["Bearer stale", "Bearer good"])
+
+      auth.length = 0
+      accept.clear()
+      accept.add(null)
+      expect(await latestOpencodealt("1.18.31-alt.6", undefined, ["stale"])).toBe("1.18.31-alt.7")
+      expect(auth).toEqual(["Bearer stale", null])
+      expect(OPENCODEALT_LATEST_RELEASE_URL).toStartWith("https://api.github.com/repos/Alterspective-Engine/opencode/")
     } finally {
       globalThis.fetch = previousFetch
       if (before === undefined) delete process.env["OPENCODEALT_RELEASE_CHANNEL"]
@@ -70,7 +110,7 @@ describe("installation (opencodealt #90, #97)", () => {
       { preconnect: previousFetch.preconnect },
     )
     try {
-      const result = await latestOpencodealt("1.18.31-alt.8")
+      const result = await latestOpencodealt("1.18.31-alt.8", undefined, [])
       expect(result).toBe("1.18.31-alt.10")
       expect(calls).toEqual([OPENCODEALT_RELEASES_URL])
     } finally {
